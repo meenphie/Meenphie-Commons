@@ -11,7 +11,7 @@ using Object = UnityEngine.Object;
 
 public static class BakeUtil
 {
-    // ── Assets ────────────────────────────────────────────────
+    // Assets
     public static void SaveOrReplace(Object newAsset, string path)
     {
         var existing = AssetDatabase.LoadAssetAtPath<Object>(path);
@@ -28,7 +28,7 @@ public static class BakeUtil
         return asset;
     }
 
-    /// <summary>Supprime les assets de <paramref name="filter"/> dans <paramref name="folder"/> absents de <paramref name="keep"/>.</summary>
+    /// <summary>Deletes the assets matching <paramref name="filter"/> in <paramref name="folder"/> that are absent from <paramref name="keep"/>.</summary>
     public static void DeleteUnused(string folder, HashSet<string> keep, string filter)
     {
         var f = folder.TrimEnd('/');
@@ -40,13 +40,13 @@ public static class BakeUtil
         }
     }
 
-    // ── Formats ───────────────────────────────────────────────
+    // Formats
     public static (GraphicsFormat gfx, TextureFormat tex) BestSrgbFormat()
         => SystemInfo.SupportsTextureFormat(TextureFormat.BC7)
             ? (GraphicsFormat.RGBA_BC7_SRGB, TextureFormat.BC7)
             : (GraphicsFormat.RGBA_DXT5_SRGB, TextureFormat.DXT5);
 
-    // ── Size ──────────────────────────────────────────────────
+    // Size
     public static string SizeOnDisk(string path)
     {
         var full = Path.GetFullPath(path);
@@ -59,7 +59,7 @@ public static class BakeUtil
         return File.Exists(full) ? new FileInfo(full).Length : 0;
     }
 
-    // ── Filenames ─────────────────────────────────────────────
+    // Filenames
     public static string SafeFileName(string s) =>
         string.Join("_", s.Replace('/', '_').Split(Path.GetInvalidFileNameChars()));
 
@@ -72,7 +72,7 @@ public static class BakeUtil
         }
     }
 
-    // ── Scene ─────────────────────────────────────────────────
+    // Scene
     public static bool EnsureScenesSaved()
     {
         for (int i = 0; i < SceneManager.sceneCount; i++)
@@ -87,7 +87,7 @@ public static class BakeUtil
         return true;
     }
 
-    // ── Reflection: LightingManager ───────────────────────────
+    // Reflection: LightingManager
     public static void SetManagerField(string field, Object value)
     {
         var mgr = Object.FindObjectsOfType<MonoBehaviour>()

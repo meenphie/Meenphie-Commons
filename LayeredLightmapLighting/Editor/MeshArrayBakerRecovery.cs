@@ -147,11 +147,9 @@ public static partial class MeshArrayBaker
         resolution = Mathf.Max(4, resolution);
         bool questArray = name.EndsWith("_Quest", StringComparison.Ordinal);
 
-        // =========================================================
-        // CHOIX DU FORMAT DE COMPRESSION
-        // =========================================================
-        // Lu depuis les TextureImporter des textures du canal (override plateforme ou Automatic).
-        // Fallbacks : Quest ASTC_6x6, PC BC7. La normal PC reste en BC5 (décodage shader).
+        // Compression format selection
+        // Read from the TextureImporter of the channel's textures (platform override or Automatic).
+        // Fallbacks: Quest ASTC_6x6, PC BC7. The PC normal stays in BC5 (shader decoding).
         TextureFormat format;
         if (questArray)
         {
@@ -476,14 +474,14 @@ public static partial class MeshArrayBaker
         Texture2D texture = GetTex(material, channel.TexProp);
         if (texture == null) return channel.Textures.Count;
 
-        // 1. Cherche par référence exacte
+        // 1. Look up by exact reference
         if (channel.Index.TryGetValue(texture, out int index)) return index;
 
-        // 2. Cherche par hash de contenu (si c'est un doublon)
+        // 2. Look up by content hash (if it is a duplicate)
         var hash = texture.imageContentsHash;
         if (hash.isValid && channel.HashIndex.TryGetValue(hash, out index)) return index;
 
-        // 3. Fallback (ne devrait pas arriver si le bake s'est bien passé)
+        // 3. Fallback (should not happen if the bake went well)
         return channel.Textures.Count;
     }
 
@@ -543,10 +541,10 @@ public static partial class MeshArrayBaker
         // 1. Shader
         key.Append(material.shader != null ? material.shader.name : "<no shader>");
 
-        // 2. Render Queue (crucial pour le tri des transparences)
+        // 2. Render Queue (crucial for transparency sorting)
         key.Append('|').Append(material.renderQueue.ToString());
 
-        // 3. Keywords d'état de rendu
+        // 3. Render state keywords
         foreach (string keyword in new[] {
             "_DIFFUSE_ON", "_SPECULARS_ON", "_REFLECTIONS_ON",
             "_UV_UV0", "_UV_UV2", "_EMISSIONUV_UV0", "_EMISSIONUV_UV2",
@@ -554,7 +552,7 @@ public static partial class MeshArrayBaker
         })
             key.Append('|').Append(material.IsKeywordEnabled(keyword) ? '1' : '0');
 
-        // 4. Floats qui modifient le rendu
+        // 4. Floats that affect rendering
         AppendFloat(key, material, "_LightGroupMask");
         AppendFloat(key, material, "_Offset");
         AppendFloat(key, material, "_MaskClipValue");
@@ -569,12 +567,12 @@ public static partial class MeshArrayBaker
             key.Append('|').Append(material.GetFloat(property).ToString("R", CultureInfo.InvariantCulture));
     }
 
-    // Utilisé uniquement pour le nom du mesh. 
-    // Doit inclure les couleurs/textures pour ne pas fusionner deux meshes de couleurs différentes.
+    // Used only for the mesh name.
+    // Must include colors/textures so that two meshes with different colors are not merged.
     private static string MeshMatKey(Material material)
     {
         var key = new System.Text.StringBuilder(MatKey(material));
-        var p = ReadParams(material); // Ajoute les couleurs, textures, métallic, etc.
+        var p = ReadParams(material); // Adds colors, textures, metallic, etc.
 
         foreach (var v in p)
             key.Append('|').Append(v.x).Append(',').Append(v.y).Append(',').Append(v.z).Append(',').Append(v.w);

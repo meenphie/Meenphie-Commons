@@ -268,7 +268,7 @@ MonoBehaviour:
       Data: 16|UnityEngine.HeaderAttribute, UnityEngine.CoreModule
     - Name: header
       Entry: 1
-      Data: Shader de Remplacement
+      Data: Replacement Shader
     - Name: 
       Entry: 8
       Data: 

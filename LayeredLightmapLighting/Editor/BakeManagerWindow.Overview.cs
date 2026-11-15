@@ -119,7 +119,7 @@ public partial class BakeManagerWindow
                     StatRow("Shadow casters", UnityStats.shadowCasters.ToString("N0"));
                 }
             }
-            GUILayout.Label("Valeurs Unity de la dernière frame rendue (Game View ou Scene View) ; elles ne mesurent pas uniquement les objets bakés.",
+            GUILayout.Label("Unity values from the last rendered frame (Game View or Scene View); they do not measure baked objects only.",
                 _mutedWrap);
         }
     }
@@ -219,7 +219,7 @@ public partial class BakeManagerWindow
                 using (new EditorGUI.DisabledScope(!info.baked))
                     if (GUILayout.Button("Delete", GUILayout.Width(90), GUILayout.Height(24)))
                     {
-                        if (EditorUtility.DisplayDialog($"Delete {op.DisplayName}", "Confirmer la suppression ?", "Delete", "Cancel"))
+                        if (EditorUtility.DisplayDialog($"Delete {op.DisplayName}", "Confirm deletion?", "Delete", "Cancel"))
                         {
                             BakePreview.Suspend();
                             op.Delete();

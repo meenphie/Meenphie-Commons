@@ -23,8 +23,8 @@ public partial class BakeManagerWindow
         menu.AddItem(new GUIContent("Revert prefab mesh and materials"), false, () =>
         {
             if (EditorUtility.DisplayDialog("Revert Prefab",
-                "Restaure le Mesh ET les Matériaux d'origine des Prefabs (ex: FBX) ?\n\n" +
-                "⚠️ Seuls les meshes et les Matériaux seront restaurés.", "Revert", "Cancel"))
+                "Restore the original Mesh AND Materials of the Prefabs (e.g. FBX)?\n\n" +
+                "Only meshes and materials will be restored.", "Revert", "Cancel"))
             {
                 BakePreview.Suspend();
                 RevertPrefabMeshAndMaterials();
@@ -36,7 +36,7 @@ public partial class BakeManagerWindow
         menu.AddItem(new GUIContent("Delete all generated assets"), false, () =>
         {
             if (EditorUtility.DisplayDialog("Delete All",
-                "Restaure les meshes/matériaux d'origine puis supprime TOUS les assets générés ?", "Delete", "Cancel"))
+                "Restore the original meshes/materials, then delete ALL generated assets?", "Delete", "Cancel"))
             {
                 BakePreview.Suspend();
                 DeleteAll();
@@ -119,7 +119,7 @@ public partial class BakeManagerWindow
             if (matsProp != null) PrefabUtility.RevertPropertyOverride(matsProp, InteractionMode.UserAction);
             count++;
         }
-        Debug.Log($"[BakeManager] Revert terminé : Mesh et Matériaux restaurés sur {count} objets.");
+        Debug.Log($"[BakeManager] Revert complete: mesh and materials restored on {count} objects.");
     }
 
     /// <summary>Plain-text summary of the current state, handy for a PR, a ticket or a Discord message.</summary>

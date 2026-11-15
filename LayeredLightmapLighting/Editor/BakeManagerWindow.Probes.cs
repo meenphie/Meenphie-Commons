@@ -7,7 +7,7 @@ public partial class BakeManagerWindow
 {
     private void DrawProbesTab()
     {
-        // --- DIAGNOSTIC & ASSIGNATION ---
+        // Diagnostics & assignment
         DrawProbeHotspotControls();
 
         var allBakedProbes = ReflectionProbeArrayBuilder.GetAllBakedProbes();

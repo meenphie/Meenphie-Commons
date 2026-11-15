@@ -154,8 +154,8 @@ public partial class BakeManagerWindow : EditorWindow
         if (!EditorApplication.isPlaying) return;
 
         EditorGUILayout.HelpBox(
-            "Play Mode : le static batching fusionne les meshes à l'exécution, les stats d'édition " +
-            "(0 → 0, 'Combined Mesh') ne sont pas fiables ici. Bake / Apply sont désactivés.",
+            "Play Mode: static batching merges meshes at runtime, so the edit-time stats " +
+            "(0 → 0, 'Combined Mesh') are not reliable here. Bake / Apply are disabled.",
             MessageType.Info);
 
         using (new EditorGUILayout.HorizontalScope())
@@ -228,8 +228,8 @@ public partial class BakeManagerWindow : EditorWindow
             if (GUILayout.Button("Bake All", EditorStyles.toolbarButton, GUILayout.Width(72)))
             {
                 if (EditorUtility.DisplayDialog("Bake All",
-                    "Lance TOUS les bakes (Lightmaps → Probes → Mesh Arrays),\n" +
-                    "puis applique les meshes/matériaux partagés sur la scène.", "Bake", "Cancel"))
+                    "Runs ALL bakes (Lightmaps → Probes → Mesh Arrays),\n" +
+                    "then applies the shared meshes/materials to the scene.", "Bake", "Cancel"))
                     BakeAll();
                 GUIUtility.ExitGUI();
             }

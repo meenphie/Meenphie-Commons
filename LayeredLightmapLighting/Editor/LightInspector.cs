@@ -9,21 +9,21 @@ public class LightInspector : Editor
     private Editor _defaultEditor;
     private bool _foldoutOpen = true;
 
-    // Dérivé de l'enum du manager : reste synchronisé si un état est ajouté.
+    // Derived from the manager enum: stays in sync if a state is added.
     private static readonly string[] FaultStateNames = System.Enum.GetNames(typeof(LightFaultState));
 
-    // FindObjectsOfType à chaque événement IMGUI (plusieurs par frame, un de plus à chaque mouvement de souris)
-    // coûte cher dans une grosse scène : on garde la liste une seconde.
+    // FindObjectsOfType on every IMGUI event (several per frame, one more on every mouse move)
+    // is expensive in a large scene: the list is kept for one second.
     private static LightingManager[] _managers;
     private static double _managersTime = -10.0;
     private const double ManagerCacheSeconds = 1.0;
 
-    // En Play, le LightingManager que voit cet éditeur est le proxy C# : MarkDirty() s'exécuterait sur lui et pas dans
-    // le programme Udon qui tourne. SendCustomEvent (hérité d'UdonSharpBehaviour) envoie l'événement au programme.
+    // In Play mode, the LightingManager seen by this editor is the C# proxy: MarkDirty() would run on it and not in
+    // the running Udon program. SendCustomEvent (inherited from UdonSharpBehaviour) sends the event to the program.
     private static readonly System.Reflection.MethodInfo SendCustomEventMethod =
         typeof(LightingManager).GetMethod("SendCustomEvent", new[] { typeof(string) });
 
-    // ── Lifecycle ──────────────────────────────────────────────────────────
+    // Lifecycle
     private void OnSceneGUI()
     {
         var method = _defaultEditor?.GetType().GetMethod("OnSceneGUI",
@@ -48,7 +48,7 @@ public class LightInspector : Editor
         }
     }
 
-    // ── Main GUI ───────────────────────────────────────────────────────────
+    // Main GUI
 
     public override void OnInspectorGUI()
     {
@@ -59,15 +59,15 @@ public class LightInspector : Editor
             base.OnInspectorGUI();
         bool lightEdited = EditorGUI.EndChangeCheck();
 
-        // Intensité, couleur, type... modifiés dans la partie standard : l'aperçu en mode Édition doit suivre.
+        // Intensity, color, type... modified in the standard part: the edit-mode preview must follow.
         if (lightEdited) QueuePreviewForSelection();
 
         EditorGUILayout.Space(6);
         DrawLayeredLightingFoldout();
     }
 
-    // U# compile tout l'assembly (inspector compris) avec COMPILER_UDONSHARP défini : QueuePreviewRefresh n'existe que
-    // dans le bloc éditeur du manager, donc les appels sont gardés de la même façon.
+    // U# compiles the whole assembly (inspector included) with COMPILER_UDONSHARP defined: QueuePreviewRefresh only exists
+    // in the manager's editor block, so the calls are guarded the same way.
     private void QueuePreviewForSelection()
     {
 #if !COMPILER_UDONSHARP
@@ -86,7 +86,7 @@ public class LightInspector : Editor
 #endif
     }
 
-    // ── Entry struct ───────────────────────────────────────────────────────
+    // Entry struct
 
     private struct Entry
     {
@@ -95,7 +95,7 @@ public class LightInspector : Editor
         public Light light;
     }
 
-    // ── Foldout ────────────────────────────────────────────────────────────
+    // Foldout
 
     private void DrawLayeredLightingFoldout()
     {
@@ -150,9 +150,9 @@ public class LightInspector : Editor
         EditorGUILayout.EndFoldoutHeaderGroup();
     }
 
-    // ── Sections ───────────────────────────────────────────────────────────
+    // Sections
 
-    // Le manager n'envoie jamais au shader les lights directionnelles ni celles en Render Mode "Not Important".
+    // The manager never sends directional lights or those with Render Mode "Not Important" to the shader.
     private static void DrawIgnoredNotice(List<Entry> tracked)
     {
         var names = new List<string>();
@@ -163,8 +163,8 @@ public class LightInspector : Editor
         if (names.Count == 0) return;
 
         EditorGUILayout.HelpBox(
-            "Ignorée(s) par le LightingManager (directionnelle, ou Render Mode = Not Important) : "
-            + string.Join(", ", names.ToArray()) + ". Les réglages ci-dessous n'ont aucun effet pour elles.",
+            "Ignored by the LightingManager (directional, or Render Mode = Not Important): "
+            + string.Join(", ", names.ToArray()) + ". The settings below have no effect on them.",
             MessageType.Warning);
     }
 
@@ -192,13 +192,13 @@ public class LightInspector : Editor
 
         DrawSharedToggle(
             tracked, "Casts Shadow",
-            "Marque la lumière comme éligible à un slot du shadow atlas (ShadowAtlasCaster), " +
-            "indépendamment du Shadow Type natif du composant Light.",
+            "Marks the light as eligible for a shadow atlas slot (ShadowAtlasCaster), " +
+            "regardless of the native Shadow Type of the Light component.",
             e => e.manager.childLightCastsShadow[e.index],
             (e, v) => e.manager.childLightCastsShadow[e.index] = v);
 
-        // Cohérence realtime / lightmap : une light "baked" sans slice n'ajoute aucun diffus ;
-        // une light "realtime" ignore la lightmap bakée qui existe pour elle.
+        // Realtime / lightmap consistency: a "baked" light without a slice adds no diffuse;
+        // a "realtime" light ignores the baked lightmap that exists for it.
         int bakedNoSlice = 0, realtimeWithSlice = 0;
         foreach (var e in tracked)
         {
@@ -211,19 +211,19 @@ public class LightInspector : Editor
         if (tracked.Count == 1)
         {
             int slice = SliceOf(tracked[0]);
-            EditorGUILayout.LabelField("Lightmap slice", slice >= 0 ? slice.ToString() : "aucune (-1)");
+            EditorGUILayout.LabelField("Lightmap slice", slice >= 0 ? slice.ToString() : "none (-1)");
         }
 
         if (bakedNoSlice > 0)
             EditorGUILayout.HelpBox(
-                bakedNoSlice + " light(s) en Baked sans lightmap slice : elles n'ajoutent aucun diffus (spéculaire seulement). " +
-                "Relance le bake des layers, ou coche Is Realtime.",
+                bakedNoSlice + " light(s) set to Baked without a lightmap slice: they add no diffuse (specular only). " +
+                "Re-run the layer bake, or tick Is Realtime.",
                 MessageType.Warning);
 
         if (realtimeWithSlice > 0)
             EditorGUILayout.HelpBox(
-                realtimeWithSlice + " light(s) en Realtime alors qu'une lightmap bakée existe : elle est ignorée, " +
-                "la light passe par le diffus analytique.",
+                realtimeWithSlice + " light(s) set to Realtime while a baked lightmap exists: it is ignored, " +
+                "the light goes through analytic diffuse.",
                 MessageType.Info);
     }
 
@@ -232,15 +232,15 @@ public class LightInspector : Editor
         EditorGUILayout.Space(6);
         EditorGUILayout.LabelField("Cookie", EditorStyles.boldLabel);
 
-        // On ne modifie plus les tableaux pendant le dessin (le simple fait de sélectionner une light salissait la scène).
+        // Arrays are no longer modified while drawing (merely selecting a light used to dirty the scene).
         bool arraysOk = true;
         foreach (var e in tracked)
             if (!CookieArraysOk(e.manager)) { arraysOk = false; break; }
 
         if (!arraysOk)
         {
-            EditorGUILayout.HelpBox("Les tableaux de cookies n'ont pas la taille de childLights.", MessageType.Warning);
-            if (GUILayout.Button("Redimensionner les tableaux de cookies"))
+            EditorGUILayout.HelpBox("The cookie arrays do not match the size of childLights.", MessageType.Warning);
+            if (GUILayout.Button("Resize cookie arrays"))
                 FixCookieArrays(tracked);
             return;
         }
@@ -250,7 +250,7 @@ public class LightInspector : Editor
             "Assign a Texture2D cookie. It will be used on dynamic meshes and for lights marked as realtime.",
             e => e.manager.childLightCookieTexture[e.index],
             (e, v) => e.manager.childLightCookieTexture[e.index] = v,
-            false);   // pas d'effet runtime direct : la texture sert au bake du tableau de cookies
+            false);   // no direct runtime effect: the texture is used to bake the cookie array
 
         bool allPoint = true;
         foreach (var e in tracked)
@@ -258,7 +258,7 @@ public class LightInspector : Editor
 
         if (allPoint)
         {
-            EditorGUILayout.HelpBox("Les lights Point ignorent les cookies (seuls Spot et Area en utilisent).", MessageType.Info);
+            EditorGUILayout.HelpBox("Point lights ignore cookies (only Spot and Area lights use them).", MessageType.Info);
         }
         else if (tracked.Count == 1
                  && tracked[0].manager.childLightIsRealtime[tracked[0].index]
@@ -280,7 +280,7 @@ public class LightInspector : Editor
             "Normal: not animated.\nBroken: slow irregular blink with smooth fade.\nPanic: rapid erratic flicker at random intensities.\nOff: forced to zero intensity.",
             FaultStateNames,
             e => (int)e.manager.childLightFaultState[e.index],
-            (e, v) => e.manager.childLightFaultState[e.index] = (LightFaultState)v);   // changer d'état => rebuild
+            (e, v) => e.manager.childLightFaultState[e.index] = (LightFaultState)v);   // changing state => rebuild
 
         bool anyBroken = false, anyPanic = false;
         foreach (var e in tracked)
@@ -290,7 +290,7 @@ public class LightInspector : Editor
             if (s == LightFaultState.Panic) anyPanic = true;
         }
 
-        // Les curseurs de timing ne demandent pas de rebuild : le manager relit ces tableaux à chaque tick.
+        // Timing sliders do not require a rebuild: the manager re-reads these arrays on every tick.
         if (anyBroken)
         {
             EditorGUILayout.Space(4);
@@ -336,7 +336,7 @@ public class LightInspector : Editor
 
             DrawSharedSlider(
                 tracked, "Noise amount",
-                "Depth of the low-frequency breathing applied during the ON phase. 0 = flat, 1 = very alive.",
+                "Depth of the low-frequency breathing applied during the ON phase. 0 = flat, 1 = maximum depth.",
                 0f, 1f,
                 e => e.manager.childLightBrokenNoiseAmount[e.index],
                 (e, v) => e.manager.childLightBrokenNoiseAmount[e.index] = v, false);
@@ -350,7 +350,7 @@ public class LightInspector : Editor
 
             DrawSharedSlider(
                 tracked, "Sputter",
-                "Turn-on catch + dying flicker intensity. 0 = clean, 1 = violent struggle.",
+                "Turn-on catch + dying flicker intensity. 0 = clean, 1 = maximum.",
                 0f, 1f,
                 e => e.manager.childLightBrokenSputter[e.index],
                 (e, v) => e.manager.childLightBrokenSputter[e.index] = v, false);
@@ -395,7 +395,7 @@ public class LightInspector : Editor
 
             DrawSharedSlider(
                 tracked, "Noise amount",
-                "Depth of the high-frequency jitter during an ON phase. 0 = clean strobe, 1 = violently alive.",
+                "Depth of the high-frequency jitter during an ON phase. 0 = clean strobe, 1 = maximum jitter.",
                 0f, 1f,
                 e => e.manager.childLightPanicNoiseAmount[e.index],
                 (e, v) => e.manager.childLightPanicNoiseAmount[e.index] = v, false);
@@ -443,7 +443,7 @@ public class LightInspector : Editor
                 if (Has(e.manager.childLightAudioClipOverride, e.index))
                     e.manager.childLightAudioClipOverride[e.index] = v;
             },
-            false);   // lu par le manager au démarrage du son
+            false);   // read by the manager when the sound starts
 
         if (tracked.Count != 1) return;
 
@@ -480,7 +480,7 @@ public class LightInspector : Editor
         }
     }
 
-    // ── Data helpers ───────────────────────────────────────────────────────
+    // Data helpers
 
     private static bool Has<T>(T[] arr, int index)
     {
@@ -564,9 +564,9 @@ public class LightInspector : Editor
         }
     }
 
-    // ── Shared control helpers ─────────────────────────────────────────────
-    // needsRebuild : true si le manager doit reconstruire ses données fusionnées pour voir le changement
-    // (flags, état de panne). Les paramètres de timing et d'audio sont relus à chaque tick : false.
+    // Shared control helpers
+    // needsRebuild: true if the manager must rebuild its merged data to see the change
+    // (flags, fault state). Timing and audio parameters are re-read on every tick: false.
 
     private static void DrawSharedToggle(
         List<Entry> entries, string label, string tooltip,
@@ -670,7 +670,7 @@ public class LightInspector : Editor
             CommitChange(entries, "Change " + label, e => setValue(e, newValue), needsRebuild);
     }
 
-    // ── Generic undo-aware commit ──────────────────────────────────────────
+    // Generic undo-aware commit
 
     private static void CommitChange(
         List<Entry> entries, string undoLabel,
@@ -693,7 +693,7 @@ public class LightInspector : Editor
         if (!Application.isPlaying)
         {
 #if !COMPILER_UDONSHARP
-            mgr.QueuePreviewRefresh();   // hors Play le manager ne tourne pas : on met à jour l'aperçu du shader
+            mgr.QueuePreviewRefresh();   // outside Play mode the manager does not run: update the shader preview
 #endif
             return;
         }
@@ -708,10 +708,10 @@ public class LightInspector : Editor
         }
         catch (System.Exception) { }
 
-        mgr.MarkDirty();   // repli : au pire, sans effet sur le programme Udon
+        mgr.MarkDirty();   // fallback: at worst, no effect on the Udon program
     }
 
-    // ── Manager lookup ─────────────────────────────────────────────────────
+    // Manager lookup
 
     private static LightingManager[] GetManagers()
     {
@@ -732,7 +732,7 @@ public class LightInspector : Editor
         for (int m = 0; m < managers.Length; m++)
         {
             LightingManager mgr = managers[m];
-            if (mgr == null || mgr.childLights == null) continue;   // détruit depuis la mise en cache
+            if (mgr == null || mgr.childLights == null) continue;   // destroyed since it was cached
             for (int i = 0; i < mgr.childLights.Length; i++)
             {
                 if (mgr.childLights[i] == light)

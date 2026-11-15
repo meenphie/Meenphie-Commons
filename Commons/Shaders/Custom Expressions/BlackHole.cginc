@@ -1,4 +1,4 @@
-// Fonction auxiliaire pour la projection
+// Helper function for the projection
 float3 ProjectBox(float3 dir, float3 rbMax, float3 rbMin, float3 offset)
 {
     float3 inv = 1.0 / (dir + 1e-6);
@@ -7,7 +7,7 @@ float3 ProjectBox(float3 dir, float3 rbMax, float3 rbMin, float3 offset)
     return (dir * d) + offset;
 }
 
-// Fonction principale Blackhole
+// Main Blackhole function
 float4 Blackhole(
     float3 WorldPos,
     float3 WorldNormal,
@@ -21,12 +21,12 @@ float4 Blackhole(
     const float SPEED       = 20.0;
     const float FLOW_SPEED  = 100.0;
 
-    // 1. Vecteurs
+    // 1. Vectors
     float3 N = normalize(WorldNormal);
     float3 V = normalize(_WorldSpaceCameraPos.xyz - WorldPos);
     float edgeDist = 1.0 - saturate(dot(N, V));
 
-    // 2. Event Horizon (Antialiasé)
+    // 2. Event Horizon (antialiased)
     float horizonEdge = smoothstep(max(0.0, SingularityRadius - 0.01), SingularityRadius + 0.01, edgeDist);
     float r = edgeDist;
 
@@ -35,7 +35,7 @@ float4 Blackhole(
     float stretch = pow(gravity, LensStrength * 100.0);
     float3 bentDir = normalize(lerp(-V, -N, saturate(stretch)));
 
-    // 4. Rotation Infinie
+    // 4. Infinite rotation
     float swirlMask = pow(gravity, 15.0);
     float spatialFactor = swirlMask * (1.0 + log(1.0 + 2.0 / (r + 0.1)));
     
@@ -46,7 +46,7 @@ float4 Blackhole(
     float3 finalDir = bentDir * cosA + cross(N, bentDir) * sinA + N * dot(N, bentDir) * (1.0 - cosA);
     finalDir = normalize(finalDir);
 
-    // 5. Aspiration Infinie (Flowmap)
+    // 5. Infinite pull (flowmap)
     float flowStrength = pow(gravity, 15.0) * 0.8;
     float phase0 = frac(_Time.y * FLOW_SPEED);
     float phase1 = frac(_Time.y * FLOW_SPEED + 0.5);
@@ -74,19 +74,19 @@ float4 Blackhole(
     float edgeBlur = (1.0 - smoothstep(SingularityRadius, SingularityRadius + 0.08, r)) * 3.0;
     float mip = clamp((Roughness * 7.0) + stretch + edgeBlur + aaMipOffset, 0.0, 7.0);
 
-    // 8. Lecture et Interpolation
+    // 8. Reading and interpolation
     float4 env0 = UNITY_SAMPLE_TEXCUBE_LOD(unity_SpecCube0, dir0, mip);
     float4 env1 = UNITY_SAMPLE_TEXCUBE_LOD(unity_SpecCube0, dir1, mip);
     float3 env = DecodeHDR(lerp(env0, env1, blend), unity_SpecCube0_HDR);
 
-    // 9. Sortie finale (RGBA)
+    // 9. Final output (RGBA)
     float absorption = smoothstep(SingularityRadius, SingularityRadius + HorizonSoftness, r);
     float redshift = (1.0 - smoothstep(SingularityRadius, SingularityRadius + 0.15, r)) * 0.3;
     float3 tint = lerp(float3(1.0, 1.0, 1.0), float3(1.0, 0.2, 0.02), redshift);
     
-    // --- NOUVEAU : Logique Alpha ---
-    // Le centre (r < SingularityRadius) est opaque (1.0).
-    // Dès qu'on dépasse la singularité, l'alpha chute rapidement pour laisser voir la scène.
+    // Alpha logic
+    // The center (r < SingularityRadius) is opaque (1.0).
+    // Beyond the singularity, alpha drops quickly to let the scene show through.
     float finalAlpha = 1.0 - smoothstep(SingularityRadius, SingularityRadius + 0.25, r);
 
     return float4(env * absorption * horizonEdge * tint, finalAlpha);

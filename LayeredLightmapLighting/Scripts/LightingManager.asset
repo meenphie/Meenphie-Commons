@@ -91,7 +91,7 @@ MonoBehaviour:
       Data: 5|UnityEngine.HeaderAttribute, UnityEngine.CoreModule
     - Name: header
       Entry: 1
-      Data: "1. Param\xE8tres Globaux (Distance & Perf)"
+      Data: 1. Global Settings (Distance & Performance)
     - Name: 
       Entry: 8
       Data: 
@@ -100,7 +100,7 @@ MonoBehaviour:
       Data: 6|UnityEngine.TooltipAttribute, UnityEngine.CoreModule
     - Name: tooltip
       Entry: 1
-      Data: "Distance globale (m) de chargement des lumi\xE8res autour du joueur."
+      Data: Global distance (m) within which lights are loaded around the player.
     - Name: 
       Entry: 8
       Data: 
@@ -157,8 +157,7 @@ MonoBehaviour:
       Data: 9|UnityEngine.TooltipAttribute, UnityEngine.CoreModule
     - Name: tooltip
       Entry: 1
-      Data: "Intervalle (s) entre deux v\xE9rifications des lumi\xE8res. 0 = chaque
-        frame."
+      Data: Interval (s) between two light checks. 0 = every frame.
     - Name: 
       Entry: 8
       Data: 
@@ -215,8 +214,8 @@ MonoBehaviour:
       Data: 12|UnityEngine.TooltipAttribute, UnityEngine.CoreModule
     - Name: tooltip
       Entry: 1
-      Data: "Distance minimum avant d'appliquer le culling par angle (\xE9vite de
-        faire dispara\xEEtre les lumi\xE8res trop proches)."
+      Data: Minimum distance before angle culling is applied (prevents lights that
+        are too close from disappearing).
     - Name: 
       Entry: 8
       Data: 
@@ -273,7 +272,7 @@ MonoBehaviour:
       Data: 15|UnityEngine.HeaderAttribute, UnityEngine.CoreModule
     - Name: header
       Entry: 1
-      Data: "2. Culling Diffus (Lumi\xE8re / Ombres)"
+      Data: 2. Diffuse Culling (Light / Shadows)
     - Name: 
       Entry: 8
       Data: 
@@ -282,8 +281,8 @@ MonoBehaviour:
       Data: 16|UnityEngine.TooltipAttribute, UnityEngine.CoreModule
     - Name: tooltip
       Entry: 1
-      Data: "Angle de vue (degr\xE9s) pour garder les lumi\xE8res qui font du DIFFUS.
-        360 = pas de culling."
+      Data: View angle (degrees) within which lights that contribute DIFFUSE are
+        kept. 360 = no culling.
     - Name: 
       Entry: 8
       Data: 
@@ -346,7 +345,7 @@ MonoBehaviour:
       Data: 20|UnityEngine.HeaderAttribute, UnityEngine.CoreModule
     - Name: header
       Entry: 1
-      Data: "3. Culling Sp\xE9culaire (Reflets)"
+      Data: 3. Specular Culling (Reflections)
     - Name: 
       Entry: 8
       Data: 
@@ -355,7 +354,7 @@ MonoBehaviour:
       Data: 21|UnityEngine.TooltipAttribute, UnityEngine.CoreModule
     - Name: tooltip
       Entry: 1
-      Data: "Limite max de slots pour le sp\xE9culaire."
+      Data: Maximum number of slots used for specular.
     - Name: 
       Entry: 8
       Data: 
@@ -424,8 +423,8 @@ MonoBehaviour:
       Data: 25|UnityEngine.TooltipAttribute, UnityEngine.CoreModule
     - Name: tooltip
       Entry: 1
-      Data: "Distance max (m) o\xF9 le reflet sp\xE9culaire est calcul\xE9 par le
-        GPU."
+      Data: Maximum distance (m) at which the specular reflection is computed on
+        the GPU.
     - Name: 
       Entry: 8
       Data: 
@@ -482,8 +481,8 @@ MonoBehaviour:
       Data: 28|UnityEngine.TooltipAttribute, UnityEngine.CoreModule
     - Name: tooltip
       Entry: 1
-      Data: "Marge de s\xE9curit\xE9 CPU (m) pour \xE9viter que le reflet ne clignote
-        (popping) quand le joueur recule."
+      Data: CPU safety margin (m) to prevent the reflection from flickering (popping)
+        when the player steps back.
     - Name: 
       Entry: 8
       Data: 
@@ -540,9 +539,8 @@ MonoBehaviour:
       Data: 31|UnityEngine.TooltipAttribute, UnityEngine.CoreModule
     - Name: tooltip
       Entry: 1
-      Data: "Angle de vue (degr\xE9s) pour garder les lumi\xE8res qui ne font QUE
-        du SP\xC9CULAIRE. Attention : trop bas cr\xE9e du popping quand on tourne
-        la t\xEAte."
+      Data: 'View angle (degrees) within which lights that contribute ONLY SPECULAR
+        are kept. Warning: too low causes popping when turning the head.'
     - Name: 
       Entry: 8
       Data: 
@@ -2469,7 +2467,7 @@ MonoBehaviour:
       Data: 132|UnityEngine.TooltipAttribute, UnityEngine.CoreModule
     - Name: tooltip
       Entry: 1
-      Data: "D\xE9cocher pour couper les mesures une fois le r\xE9glage termin\xE9."
+      Data: Uncheck to stop measurements once tuning is finished.
     - Name: 
       Entry: 8
       Data: 

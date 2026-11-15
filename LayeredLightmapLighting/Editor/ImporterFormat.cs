@@ -5,29 +5,29 @@ using UnityEditor;
 using UnityEngine;
 
 /// <summary>
-/// Lit le format de compression choisi dans le TextureImporter des textures sources
-/// (override de plateforme si présent, sinon format "Automatic" calculé par Unity)
-/// et le traduit en TextureFormat pour la construction des arrays.
+/// Reads the compression format chosen in the TextureImporter of the source textures
+/// (platform override if present, otherwise the "Automatic" format computed by Unity)
+/// and translates it into a TextureFormat for building the arrays.
 ///
-/// Un array n'a qu'un seul format : on retient le format de plus haute qualité parmi
-/// les textures du canal (pas le plus fréquent). À qualité égale, la première texture
-/// (ordre de la liste) gagne. Un warning est loggé si les formats diffèrent.
-/// Les formats refusés par le prédicat "accept" sont ignorés ; si aucun n'est accepté,
-/// on utilise le fallback.
+/// An array has a single format: the highest-quality format among the channel's textures
+/// is kept (not the most frequent one). At equal quality, the first texture
+/// (list order) wins. A warning is logged if the formats differ.
+/// Formats rejected by the "accept" predicate are ignored; if none is accepted,
+/// the fallback is used.
 /// </summary>
 internal static class ImporterFormat
 {
     public const string PC = "Standalone";
     public const string Quest = "Android";
 
-    // ── Prédicats d'acceptation ─────────────────────────────────────────────
-    // PC LDR 4 canaux (diffuse, emission) : DXT1 refusé (pas d'alpha propre).
+    // Acceptance predicates
+    // PC LDR 4 channels (diffuse, emission): DXT1 rejected (no clean alpha).
     public static bool IsPcColor(TextureFormat f) => f == TextureFormat.BC7 || f == TextureFormat.DXT5;
-    // PC canal rouge seul (metallic, roughness)
+    // PC single red channel (metallic, roughness)
     public static bool IsPcRed(TextureFormat f) => IsPcColor(f) || f == TextureFormat.BC4;
-    // PC HDR (lightmaps) : BC7 ne gère pas le HDR
+    // PC HDR (lightmaps): BC7 does not handle HDR
     public static bool IsPcHdr(TextureFormat f) => f == TextureFormat.BC6H || f == TextureFormat.RGBAHalf;
-    // Quest : pas de BCn
+    // Quest: no BCn
     public static bool IsAstcLdr(TextureFormat f) =>
         f == TextureFormat.ASTC_4x4 || f == TextureFormat.ASTC_6x6 || f == TextureFormat.ASTC_8x8;
     public static bool IsAstcHdr(TextureFormat f) =>
@@ -66,18 +66,18 @@ internal static class ImporterFormat
         }
 
         if (counts.Count == 0)
-            Debug.Log($"[ImporterFormat] {label} ({platform}) : aucun format importer exploitable, fallback {fallback}.");
+            Debug.Log($"[ImporterFormat] {label} ({platform}) : no usable importer format, fallback {fallback}.");
         else if (counts.Count > 1)
-            Debug.LogWarning($"[ImporterFormat] {label} ({platform}) : formats mixtes ["
+            Debug.LogWarning($"[ImporterFormat] {label} ({platform}) : mixed formats ["
                 + string.Join(", ", counts.Select(kv => $"{kv.Key}×{kv.Value}"))
-                + $"], retenu {best} (qualité la plus haute).");
+                + $"], keeping {best} (highest quality).");
         else
             Debug.Log($"[ImporterFormat] {label} ({platform}) : {best} ×{counts[best]}");
 
         return best;
     }
 
-    // Conversion explicite (on évite le cast d'enum brut, dont les valeurs ne sont pas garanties identiques).
+    // Explicit conversion (avoids a raw enum cast, whose values are not guaranteed to match).
     private static TextureFormat? Map(TextureImporterFormat f)
     {
         switch (f)
@@ -99,7 +99,7 @@ internal static class ImporterFormat
         }
     }
 
-    // Plus grand = meilleure qualité.
+    // Greater = better quality.
     private static int Rank(TextureFormat f)
     {
         switch (f)

@@ -6,7 +6,7 @@ uniform float4 _UdonLightData[257];
 uniform float  _UdonDiffuseRealtimeEnabled;
 uniform float  _UdonRealtimeShadowsEnabled;
 
-// Variables globales venant du script C#
+// Global variables coming from the C# script
 // Shadow globals supplied by ShadowAtlasCaster.
 uniform sampler2D _UdonShadowMap;
 uniform float4x4  _UdonShadowViewMatrix;
@@ -20,10 +20,30 @@ uniform float     _Udon_LightFar;
     uniform float _UdonShadowNearCasterExclude;
 #endif
 
-static const float _MaxDynamicDiffuseRange   = 10.0;
-static const float _MaxDynamicDiffuseRangeSq = _MaxDynamicDiffuseRange * _MaxDynamicDiffuseRange;
+// Per-light-type max range (m).
+// All light types fall off with the same inverse-square law (1/d^2), so the only
+// physical difference is how the flux is concentrated in a solid angle (candela = lumens / sr):
+//
+//   Point : emits into 4*pi sr (full sphere)        -> baseline
+//   Area  : emits into 2*pi sr (one-sided surface)  -> 2x candela -> sqrt(2) reach
+//   Spot  : emits into a cone (30 deg default)      -> concentrated beam, farthest reach
+//
+// Reach scales with sqrt(candela) (ANSI/PLATO FL1: beam distance = 2*sqrt(cd)), so a
+// focused beam reaches roughly 3x farther than a wide beam of the same lumens.
+// Unity's default range is 10 for all three light types.
+static const float _MaxDynamicDiffuseRange_Point = 10.0; // 4*pi sr isotropic (Unity default range)
+static const float _MaxDynamicDiffuseRange_Area  = 14.0; // sqrt(2) * 10: hemisphere emitter
+static const float _MaxDynamicDiffuseRange_Spot  = 30.0; // ~3x: spot/flood reach ratio (FL1)
+
 static const float _MinLightRadius           = 1.5;
 static const float _DynamicDiffuseBoost      = 1.0;
+
+float _UdonRTMaxRangeSq(int lightType) {
+    float r = (lightType == 1) ? _MaxDynamicDiffuseRange_Spot
+              : (lightType == 2) ? _MaxDynamicDiffuseRange_Area
+              : _MaxDynamicDiffuseRange_Point;
+    return r * r;
+}
 
 float _UdonRTSq(float x) { return x * x; }
 
@@ -84,7 +104,14 @@ float3 UdonRealtimeDiffuse(float3 WorldPos, float3 WorldNormal)
 
         float3 L_vector = lightPos - WorldPos;
         float  distSq   = dot(L_vector, L_vector);
-        if (distSq > _MaxDynamicDiffuseRangeSq) continue;
+
+        float4 rangesAndType      = _UdonLightData[baseIdx + 7];
+        int    lightType          = (int)round(rangesAndType.z);
+
+        // Per-type range culling: a focused spot beam stays bright farther
+        // away than unfocused point/area emission (see constants above).
+        float maxRangeSq = _UdonRTMaxRangeSq(lightType);
+        if (distSq > maxRangeSq) continue;
 
         float4 liveColorAndIntensity = _UdonLightData[baseIdx + 1];
         float3 currentCol = liveColorAndIntensity.rgb * liveColorAndIntensity.w;
@@ -93,8 +120,6 @@ float3 UdonRealtimeDiffuse(float3 WorldPos, float3 WorldNormal)
         float3 L_norm  = L_vector * invDist;
 
         float4 forwardAndCosOuter = _UdonLightData[baseIdx + 2];
-        float4 rangesAndType      = _UdonLightData[baseIdx + 7];
-        int    lightType          = (int)round(rangesAndType.z);
 
         float spotMask = _UdonRTSpotMask(L_norm, forwardAndCosOuter.xyz, forwardAndCosOuter.w, rangesAndType.w);
         float areaMask = _UdonRTAreaMask(L_norm, forwardAndCosOuter.xyz);
@@ -102,7 +127,7 @@ float3 UdonRealtimeDiffuse(float3 WorldPos, float3 WorldNormal)
 
         float nDotL         = saturate(dot(N, L_norm));
         float falloff       = rcp(max(distSq, _MinLightRadius * _MinLightRadius));
-        float windowFalloff = _UdonRTSq(saturate(1.0 - _UdonRTSq(distSq * rcp(_MaxDynamicDiffuseRangeSq))));
+        float windowFalloff = _UdonRTSq(saturate(1.0 - _UdonRTSq(distSq * rcp(maxRangeSq))));
         falloff *= windowFalloff;
 
         bool wantsShadow = rangesAndType.y >= 0.0;

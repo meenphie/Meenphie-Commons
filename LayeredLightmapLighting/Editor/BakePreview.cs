@@ -18,7 +18,7 @@ using UnityEngine;
 /// </summary>
 public static class BakePreview
 {
-    // ───────────────────────── Model ─────────────────────────
+    // Model
 
     public abstract class PreviewToggle
     {
@@ -50,7 +50,7 @@ public static class BakePreview
         public Group(string name, params PreviewToggle[] toggles) { Name = name; Toggles = toggles; }
     }
 
-    // ── Global texture array -> neutral array ──
+    // Global texture array -> neutral array
     private sealed class ArrayOverrideToggle : PreviewToggle
     {
         private readonly string _prop;
@@ -102,7 +102,7 @@ public static class BakePreview
         }
     }
 
-    // ── Material keyword on the shared materials ──
+    // Material keyword on the shared materials
     private sealed class KeywordToggle : PreviewToggle
     {
         private readonly string _kw;
@@ -224,7 +224,7 @@ public static class BakePreview
         }
     }
 
-    // ───────────────────────── Toggle list ─────────────────────────
+    // Toggle list
 
     public static readonly Group[] Groups =
     {
@@ -255,13 +255,13 @@ public static class BakePreview
                 "_UdonEmissionArray", new Color32(0, 0, 0, 255)))
     };
 
-    // ───────────────────────── API ─────────────────────────
+    // API
 
     public static IEnumerable<PreviewToggle> All => Groups.SelectMany(g => g.Toggles);
 
     public static bool AnyDisabled => All.Any(t => !t.Enabled);
 
-    // ── Suspend / Resume around bake, apply and delete ──
+    // Suspend / Resume around bake, apply and delete
     // A bake rewrites the shared materials. Restoring a value captured BEFORE the bake onto the NEW material would
     // corrupt it, so the window calls Suspend() right before such an action (restores everything, remembers what was
     // disabled) and Resume() once the new materials exist (disables the same toggles again).
@@ -304,7 +304,7 @@ public static class BakePreview
         SceneView.RepaintAll();
     }
 
-    // ── Stopgap for the material inspector resetting texture-linked keywords ──
+    // Stopgap for the material inspector resetting texture-linked keywords
     private static readonly string[] ArrayKeywords = { "_UDON_MESH_ARRAYS_ON", "_BUMPMAP", "_METALLICMAP", "_GLOSSINESSMAP" };
 
     /// <summary>
@@ -376,7 +376,7 @@ public static class BakePreview
         EditorApplication.quitting += ResetAll;
     }
 
-    // ───────────────────────── GUI ─────────────────────────
+    // GUI
 
     private static GUIStyle _statusStyle;
 

@@ -104,14 +104,13 @@ Shader "Meenphie/Standard/Transparent/Additive"
 			CGPROGRAM
 				#define ASE_SURFACE_TRANSPARENT
 				#define ASE_VERSION 19914
-				#define ASE_USING_SAMPLING_MACROS 1
 
 				#pragma vertex vert
 				#pragma fragment frag
 				#pragma multi_compile_instancing
 				#include "UnityCG.cginc"
 
-				#include "Packages/com.meenphie.lighting/Commons/Shaders/Custom Expressions/LayeredLightmapLighting.cginc"
+				#include "Packages/com.meenphie.commons/Commons/Shaders/Custom Expressions/LayeredLightmapLighting.cginc"
 				#define ASE_NEEDS_TEXTURE_COORDINATES0
 				#define ASE_NEEDS_TEXTURE_COORDINATES3
 				#define ASE_NEEDS_VERT_TANGENT
@@ -125,20 +124,6 @@ Shader "Meenphie/Standard/Transparent/Additive"
 				#pragma shader_feature_local _SPECULARS_ON
 				#pragma shader_feature_local _REFLECTIONS_ON
 				#pragma shader_feature_local __ _UDON_MESH_ARRAYS_ON
-				#if defined(SHADER_API_D3D11) || defined(SHADER_API_XBOXONE) || defined(UNITY_COMPILER_HLSLCC) || defined(SHADER_API_PSSL) || (defined(SHADER_TARGET_SURFACE_ANALYSIS) && !defined(SHADER_TARGET_SURFACE_ANALYSIS_MOJOSHADER))//ASE Sampler Macros
-				#define SAMPLE_TEXTURE2D(tex,samplerTex,coord) tex.Sample(samplerTex,coord)
-				#define SAMPLE_TEXTURE2D_LOD(tex,samplerTex,coord,lod) tex.SampleLevel(samplerTex,coord, lod)
-				#define SAMPLE_TEXTURE2D_BIAS(tex,samplerTex,coord,bias) tex.SampleBias(samplerTex,coord,bias)
-				#define SAMPLE_TEXTURE2D_GRAD(tex,samplerTex,coord,ddx,ddy) tex.SampleGrad(samplerTex,coord,ddx,ddy)
-				#define SAMPLE_TEXTURE3D(tex,samplerTex,coord) tex.Sample(samplerTex,coord)
-				#else//ASE Sampling Macros
-				#define SAMPLE_TEXTURE2D(tex,samplerTex,coord) tex2D(tex,coord)
-				#define SAMPLE_TEXTURE2D_LOD(tex,samplerTex,coord,lod) tex2Dlod(tex,float4(coord,0,lod))
-				#define SAMPLE_TEXTURE2D_BIAS(tex,samplerTex,coord,bias) tex2Dbias(tex,float4(coord,0,bias))
-				#define SAMPLE_TEXTURE2D_GRAD(tex,samplerTex,coord,ddx,ddy) tex2Dgrad(tex,coord,ddx,ddy)
-				#define SAMPLE_TEXTURE3D(tex,samplerTex,coord) tex3D(tex,coord)
-				#endif//ASE Sampling Macros
-				
 
 
 				#if defined(ASE_WRITE_DEPTH_CONSERVATIVE) && (SHADER_TARGET >= 45)
@@ -189,28 +174,22 @@ Shader "Meenphie/Standard/Transparent/Additive"
 				uniform float _CATEGORYSUBSURFACESCATTERING;
 				uniform float _CATEGORYSPACESUBSURFACESCATTERING;
 				uniform float _CATEGORYSPACESPECIALEFFECTS;
-				UNITY_DECLARE_TEX2D_NOSAMPLER(_MetallicMap);
-				SamplerState sampler_MetallicMap;
-				UNITY_DECLARE_TEX2D_NOSAMPLER(_GlossinessMap);
-				SamplerState sampler_GlossinessMap;
-				UNITY_DECLARE_TEX2D_NOSAMPLER(_BumpMap);
-				SamplerState sampler_BumpMap;
+				uniform sampler2D _MetallicMap;
+				uniform sampler2D _GlossinessMap;
+				uniform sampler2D _BumpMap;
 				uniform half4 _DiffuseColor;
-				UNITY_DECLARE_TEX2D_NOSAMPLER(_MainTex);
-				SamplerState sampler_MainTex;
+				uniform sampler2D _MainTex;
 				uniform float _Metallic;
 				uniform float _Glossiness;
 				uniform float _Anisotropy;
 				uniform float3 _EmissionColor;
-				UNITY_DECLARE_TEX2D_NOSAMPLER(_EmissionMap);
-				SamplerState sampler_EmissionMap;
+				uniform sampler2D _EmissionMap;
 				uniform float _EmissionIntensity;
 				uniform float4 _SubsurfaceColor;
 				uniform float _Thickness;
 				uniform float _LightGroupMask;
 				uniform float _IsDynamicMesh;
-				UNITY_DECLARE_TEX3D_NOSAMPLER(_LUT);
-				SamplerState sampler_LUT;
+				uniform sampler3D _LUT;
 
 
 				
@@ -284,7 +263,7 @@ Shader "Meenphie/Standard/Transparent/Additive"
 					texCoord2426_g60144.xy = IN.ase_texcoord.xy * float2( 1,1 ) + float2( 0,0 );
 					float2 MainUV2420_g60144 = (texCoord2426_g60144).xy;
 					float2 UV3499_g60144 = MainUV2420_g60144;
-					float4 tex2DNode3476_g60144 = SAMPLE_TEXTURE2D( _MainTex, sampler_MainTex, UV3499_g60144 );
+					float4 tex2DNode3476_g60144 = tex2D( _MainTex, UV3499_g60144 );
 					float4 Diffuse_Map3477_g60144 = tex2DNode3476_g60144;
 					float4 DiffuseMap3482_g60144 = Diffuse_Map3477_g60144;
 					float4 texCoord3368_g60144 = IN.ase_texcoord1;
@@ -301,7 +280,7 @@ Shader "Meenphie/Standard/Transparent/Additive"
 					float2 staticSwitch980_g60144 = ( float2 )0;
 					#ifdef _BUMPMAP
 					{
-						float3 tex2DNode830_g60144 = UnpackNormal( SAMPLE_TEXTURE2D( _BumpMap, sampler_BumpMap, UV3499_g60144 ) );
+						float3 tex2DNode830_g60144 = UnpackNormal( tex2D( _BumpMap, UV3499_g60144 ) );
 						staticSwitch980_g60144 = (tex2DNode830_g60144).xy;
 					}
 					#else
@@ -316,7 +295,7 @@ Shader "Meenphie/Standard/Transparent/Additive"
 					float staticSwitch846_g60144 = ( float )0;
 					#ifdef _METALLICMAP
 					{
-						float4 tex2DNode48_g60144 = SAMPLE_TEXTURE2D( _MetallicMap, sampler_MetallicMap, UV3499_g60144 );
+						float4 tex2DNode48_g60144 = tex2D( _MetallicMap, UV3499_g60144 );
 						staticSwitch846_g60144 = tex2DNode48_g60144.r;
 					}
 					#else
@@ -331,7 +310,7 @@ Shader "Meenphie/Standard/Transparent/Additive"
 					float staticSwitch845_g60144 = ( float )0;
 					#ifdef _GLOSSINESSMAP
 					{
-						float4 tex2DNode64_g60144 = SAMPLE_TEXTURE2D( _GlossinessMap, sampler_GlossinessMap, UV3499_g60144 );
+						float4 tex2DNode64_g60144 = tex2D( _GlossinessMap, UV3499_g60144 );
 						staticSwitch845_g60144 = tex2DNode64_g60144.r;
 					}
 					#else
@@ -346,7 +325,7 @@ Shader "Meenphie/Standard/Transparent/Additive"
 					float Anisotropy3482_g60144 = _Anisotropy;
 					float3 Emission_Color86_g60144 = _EmissionColor;
 					float3 EmissionColor3482_g60144 = Emission_Color86_g60144;
-					float4 tex2DNode81_g60144 = SAMPLE_TEXTURE2D( _EmissionMap, sampler_EmissionMap, UV3499_g60144 );
+					float4 tex2DNode81_g60144 = tex2D( _EmissionMap, UV3499_g60144 );
 					float3 Emission3416_g60144 = tex2DNode81_g60144.rgb;
 					float3 Emission3482_g60144 = Emission3416_g60144;
 					float Emission_Intensity3417_g60144 = _EmissionIntensity;
@@ -400,7 +379,7 @@ Shader "Meenphie/Standard/Transparent/Additive"
 					float3 staticSwitch359_g60145 = ( float3 )0;
 					#ifdef SHADER_API_MOBILE
 					{
-						float3 LUT51_g60145 = SAMPLE_TEXTURE3D( _LUT, sampler_LUT, ( ( log10( ( ( Color357_g60145 * 5.555556 ) + 0.047996 ) ) * 0.244161 ) + 0.386036 ) ).rgb;
+						float3 LUT51_g60145 = tex3D( _LUT, ( ( log10( ( ( Color357_g60145 * 5.555556 ) + 0.047996 ) ) * 0.244161 ) + 0.386036 ) ).rgb;
 						staticSwitch359_g60145 = LUT51_g60145;
 					}
 					#else
@@ -444,8 +423,8 @@ Version=19914
 {"type":"AmplifyShaderEditor.RangedFloatNode, AmplifyShaderEditor","id":3054,"pos":[256,-1040],"params":["Inherit","False","Property","_Offset","Offset","35","0","Create","True","0","0","0","True","0","False","Object","-1","","0","0","0","0","0","1","FLOAT","0"]}
 {"type":"AmplifyShaderEditor.FunctionNode, AmplifyShaderEditor","id":3105,"pos":[192,-1200],"params":["Inherit","False","Meenphie","0","","60144","5cc94f8f8e02d10598af4792603e1e57","2,3498,0,1008,0","0","3","FLOAT3","624","FLOAT","156","FLOAT","427"]}
 {"type":"AmplifyShaderEditor.TemplateMultiPassMasterNode, AmplifyShaderEditor","id":3082,"pos":[512,-1200],"params":["Float","False","False","-1","3","AmplifyShaderEditor.MaterialInspector","0","7","New Amplify Shader","0770190933193b94aaa3065e307002fa","True","ExtraPrePass","0","0","ExtraPrePass","6","False","True","1","1","False","","0","False","","1","1","False","","0","False","","True","1","False","","1","False","","False","False","False","False","False","False","False","False","False","True","0","False","","False","True","0","False","","False","True","True","True","True","True","0","False","","False","False","False","False","False","False","False","True","False","0","False","","255","False","","255","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","False","True","1","False","","False","True","True","0","False","","0","False","","True","1","False","","True","1","RenderType=Opaque=RenderType","True","3","True","12","all","0","True","True","4","1","False","","1","False","","1","1","False","","0","False","","False","False","False","False","False","False","False","False","False","False","False","False","True","0","False","","False","True","True","True","True","True","0","False","","False","False","False","False","False","False","False","True","False","0","False","","255","False","","255","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","True","True","1","False","","True","3","False","","True","True","0","True","_Offset","0","True","_Offset","False","False","False","False","0","","0","0","Standard","0","False","0"]}
-{"type":"AmplifyShaderEditor.TemplateMultiPassMasterNode, AmplifyShaderEditor","id":3083,"pos":[512,-1200],"params":["Float","False","True","-1","3","AmplifyShaderEditor.MaterialInspector","0","7","Meenphie/Standard/Transparent/Additive","0770190933193b94aaa3065e307002fa","True","Unlit","0","1","Unlit","8","True","True","0","1","False","","1","False","","0","1","False","","0","False","","True","1","False","","1","False","","False","False","False","False","False","False","False","False","False","True","0","False","","True","True","0","False","","False","True","True","True","True","True","0","False","","False","False","False","False","False","False","False","True","False","0","False","","255","False","","255","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","True","True","1","False","","False","True","True","0","True","_Offset","0","True","_Offset","True","1","False","","True","2","RenderType=Transparent=RenderType","Queue=Transparent=Queue=0","True","5","True","4","d3d11","gles3","metal","vulkan","0","True","True","4","1","False","","1","False","","3","1","False","","10","False","","True","1","False","","1","False","","False","False","False","False","False","False","False","False","False","False","True","True","2","False","","False","True","True","True","True","True","0","False","","False","False","False","False","False","False","False","True","False","0","False","","255","False","","255","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","True","True","2","False","","True","3","False","","True","True","0","True","_Offset","0","True","_Offset","False","False","False","False","2","Include","","False","","Native","False","0","0","","Pragma","shader_feature_local __ _UDON_MESH_ARRAYS_ON","False","","Custom","False","0","0","","","0","0","Standard","10","Surface","1","639175542747890460","  Keep Alpha","0","0","  Blend","2","639175542775987960","Alpha Clipping","0","0","  Use Shadow Threshold","0","0","Cast Shadows","0","639175542789685200","Write Depth","0","0","  Conservative","0","0","Extra Pre Pass","0","0","Vertex Position","1","0","0","3","False","True","False","False","","True","0"]}
+{"type":"AmplifyShaderEditor.TemplateMultiPassMasterNode, AmplifyShaderEditor","id":3083,"pos":[512,-1200],"params":["Float","False","True","-1","3","AmplifyShaderEditor.MaterialInspector","0","7","Meenphie/Standard/Transparent/Additive","0770190933193b94aaa3065e307002fa","True","Unlit","0","1","Unlit","8","True","True","0","1","False","","1","False","","0","1","False","","0","False","","True","1","False","","1","False","","False","False","False","False","False","False","False","False","False","True","0","False","","True","True","0","False","","False","True","True","True","True","True","0","False","","False","False","False","False","False","False","False","True","False","0","False","","255","False","","255","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","True","True","1","False","","False","True","True","0","True","_Offset","0","True","_Offset","True","1","False","","True","2","RenderType=Transparent=RenderType","Queue=Transparent=Queue=0","True","5","True","4","d3d11","gles3","metal","vulkan","0","True","True","4","1","False","","1","False","","3","1","False","","10","False","","True","1","False","","1","False","","False","False","False","False","False","False","False","False","False","False","True","True","2","False","","False","True","True","True","True","True","0","False","","False","False","False","False","False","False","False","True","False","0","False","","255","False","","255","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","True","True","2","False","","True","3","False","","True","True","0","True","_Offset","0","True","_Offset","False","False","False","False","2","Include","","False","","Native","False","0","0","","Pragma","shader_feature_local __ _UDON_MESH_ARRAYS_ON","False","","Custom","False","0","0","","","0","0","Standard","10","Surface","1","639175542747890460","  Keep Alpha","0","0","  Blend","2","639175542775987960","Alpha Clipping","0","0","  Use Shadow Threshold","0","0","Cast Shadows","0","639175542789685200","Write Depth","0","0","  Conservative","0","0","Extra Pre Pass","0","0","Vertex Position","1","0","0","3","False","True","False","False","","False","0"]}
 {"type":"AmplifyShaderEditor.TemplateMultiPassMasterNode, AmplifyShaderEditor","id":3084,"pos":[512,-1200],"params":["Float","False","False","-1","3","AmplifyShaderEditor.MaterialInspector","0","7","New Amplify Shader","0770190933193b94aaa3065e307002fa","True","ShadowCaster","0","2","ShadowCaster","0","False","True","1","1","False","","0","False","","1","1","False","","0","False","","True","1","False","","1","False","","False","False","False","False","False","False","False","False","False","True","0","False","","False","True","0","False","","False","True","True","True","True","True","0","False","","False","False","False","False","False","False","False","True","False","0","False","","255","False","","255","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","False","True","1","False","","False","True","True","0","False","","0","False","","True","1","False","","True","1","RenderType=Opaque=RenderType","True","3","True","12","all","0","False","False","False","False","False","False","False","False","False","False","False","False","True","0","False","","False","False","False","False","False","False","False","False","False","False","False","False","False","True","1","False","","True","3","False","","False","False","True","1","LightMode=ShadowCaster","False","False","0","","0","0","Standard","0","False","0"]}
 {"wire":[3083,0,3105,624]}
 ASEEND*/
-//CHKSM=6C2136A1257FDC5D8C5585AC84E80E96930647F0
+//CHKSM=D372FE8985E538DBE882F8604875761B68BC9A68

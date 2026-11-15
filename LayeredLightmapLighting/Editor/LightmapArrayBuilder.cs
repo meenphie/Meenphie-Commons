@@ -9,11 +9,10 @@ using UnityEngine.Experimental.Rendering;
 
 public static class LightmapArrayBuilder
 {
-    // ── Constants (unchanged) ─────────────────────────────────────────────────
+    // Constants
     private const string LIGHTMAP_SEARCH_FOLDER = "Assets";
-    // Was 3 suffixes (_RNMX/_RNMY/_RNMZ) — now a single baked-at-NdotL=1
-    // transfer texture per light, reconstructed with the runtime normal in
-    // the shader (see LayeredLightmapLighting.cginc / _UdonAccumulateLight).
+    // One transfer texture per light, baked at NdotL=1 and reconstructed with the
+    // runtime normal in the shader (see LayeredLightmapLighting.cginc / _UdonAccumulateLight).
     private const string LIGHTMAP_TEXTURE_SUFFIX = "_Lightmap";
     private const string DENOISED_INFIX = "_denoised";
     private const string MATERIAL_GROUP_DELIMITER = " - ";
@@ -50,7 +49,7 @@ public static class LightmapArrayBuilder
         TextureFormat.RGBA32, TextureFormat.RGB24, TextureFormat.Alpha8
     };
 
-    // One baked transfer texture per light (was X/Y/Z RNM basis triplet).
+    // One baked transfer texture per light.
     private struct LightmapEntry
     {
         public Texture2D Texture;
@@ -229,7 +228,7 @@ public static class LightmapArrayBuilder
         if (_blitCopyMat == null) return false;
         if (src == null) src = CreateBlackPlaceholder(sizeX, sizeY);
 
-        // On lit le format directement depuis le tableau cible !
+        // The format is read directly from the target array.
         TextureFormat targetFormat = target.format;
         bool isCompressed = !UncompressedFormats.Contains(targetFormat);
 
@@ -267,7 +266,7 @@ public static class LightmapArrayBuilder
         return true;
     }
 
-    // ── Main entry point (full rebuild) ───────────────────────────
+    // Main entry point (full rebuild)
     [MenuItem("Meenphie/Layered Lighting/Build Lightmap Array")]
     public static void AutoAssignLightLayers()
     {
@@ -298,7 +297,7 @@ public static class LightmapArrayBuilder
             Dictionary<string, string> texturesByName = CollectProjectTextures();
             report.AppendLine(texturesByName.Count + " textures found under Assets.");
 
-            // ── Detailed scan: show every light & whether it has a texture ──
+            // Detailed scan: show every light & whether it has a texture
             report.AppendLine("=== Scanning all " + mgr.childLights.Length + " lights in the scene ===");
             foreach (Light l in mgr.childLights)
             {
@@ -382,7 +381,7 @@ public static class LightmapArrayBuilder
             // User agreed – now do the heavy work: generate masks, build array
             EditorUtility.DisplayProgressBar("Layered Lighting", "Preparing data…", 0.20f);
 
-            // Snapshot current light settings (unchanged from original)
+            // Snapshot current light settings
             int originalLightCount = mgr.childLights.Length;
             var lightData = new (
                 Light light, Vector3 bakedColor, Vector2 halfExtents,
@@ -546,7 +545,7 @@ public static class LightmapArrayBuilder
                 }
             }
 
-            // ── Build PC array (original resolution) ──
+            // Build PC array (original resolution)
             EditorUtility.DisplayProgressBar("Layered Lighting", "Building PC texture array…", 0.75f);
             var finalTextureListPC = new List<Texture2D>();
             finalTextureListPC.AddRange(maskTextures);
@@ -560,7 +559,7 @@ public static class LightmapArrayBuilder
             }
             builtArrayPC.name = OUTPUT_NAME_PC;
 
-            // ── Build Quest array (half resolution) ──
+            // Build Quest array (half resolution)
             int questSizeX = Mathf.Max(1, sizeX / 2);
             int questSizeY = Mathf.Max(1, sizeY / 2);
             EditorUtility.DisplayProgressBar("Layered Lighting", "Building Quest texture array (half res)…", 0.85f);
@@ -581,17 +580,17 @@ public static class LightmapArrayBuilder
             }
             builtArrayQuest.name = OUTPUT_NAME_QUEST;
 
-            // Nettoyage des textures temporaires Quest
+            // Clean up the temporary Quest textures
             foreach (var tex in questTextures)
                 UnityEngine.Object.DestroyImmediate(tex);
 
-            // Nettoyage des masques et placeholder
+            // Clean up the masks and placeholder
             foreach (var tex in maskTextures) if (tex != null) UnityEngine.Object.DestroyImmediate(tex);
             foreach (var tex in orderedTextures)
                 if (tex != null && tex.name.StartsWith("BlackPlaceholder"))
                     UnityEngine.Object.DestroyImmediate(tex);
 
-            // Sauvegarde des deux assets
+            // Save both assets
             BakePaths.Ensure(OUTPUT_FOLDER);
             string assetPathPC = OUTPUT_FOLDER + OUTPUT_NAME_PC + ".asset";
             string assetPathQuest = OUTPUT_FOLDER + OUTPUT_NAME_QUEST + ".asset";
@@ -605,7 +604,7 @@ public static class LightmapArrayBuilder
             AssetDatabase.SaveAssets();
             AssetDatabase.Refresh();
 
-            // Assignation aux champs PC/Quest du manager
+            // Assign to the manager's PC/Quest fields
             Undo.RecordObject(mgr, "Layered Lighting Build Array");
             mgr.lightLayerArrayPC = builtArrayPC;
             mgr.lightLayerArrayQuest = builtArrayQuest;
@@ -622,7 +621,7 @@ public static class LightmapArrayBuilder
             mgr.childLightAudioClipOverride = newAudioOverride.ToArray();
             EditorUtility.SetDirty(mgr);
 
-            // ✅ AJOUTER — reset à 0 = pas de filtrage (global bake)
+            // Reset to 0 = no filtering (global bake)
             foreach (Material mat in Resources.FindObjectsOfTypeAll<Material>())
             {
                 if (mat == null || !mat.HasProperty("_LightGroupMask")) continue;
@@ -633,7 +632,7 @@ public static class LightmapArrayBuilder
                 EditorUtility.SetDirty(mat);
             }
 
-            // ── Build Cookie Array ─────────────────────────────────────────────
+            // Build Cookie Array
             EditorUtility.DisplayProgressBar("Layered Lighting", "Building cookie array…", 0.90f);
 
             var cookieSlices = new List<int>();
@@ -707,7 +706,7 @@ public static class LightmapArrayBuilder
         }
     }
 
-    // ── Per-group mask generation ─────────────────────────────────────────────
+    // Per-group mask generation
     private static Texture2D BuildMaskTexture(List<Texture2D> lightmapTextures,
         int sizeX, int sizeY, int groupIndex, int totalGroups,
         System.Text.StringBuilder report)
@@ -772,6 +771,7 @@ public static class LightmapArrayBuilder
         UnityEngine.Object.DestroyImmediate(rt);
         RenderTexture.active = cache;
 
+        // accum holds the summed luminance of every lightmap texture in the group (one texture per light)
         Color[] maskPixels = new Color[sizeX * sizeY];
         for (int i = 0; i < accum.Length; i++)
         {
@@ -784,19 +784,13 @@ public static class LightmapArrayBuilder
         EditorUtility.DisplayProgressBar("Layered Lighting",
             "Compressing mask to BC6H…", 0.0f);
 
-        // NOTE: each light now contributes exactly 1 texture to this sum instead
-        // of 3 (X+Y+Z RNM basis), so the accumulated magnitude here is roughly
-        // 1/3 of what it was pre-refactor for an equivalent scene. The shader's
-        // DIFFUSE_MASK_THRESHOLD (5.0h) was calibrated against the old 3x
-        // magnitude — you'll likely want to retune it empirically in-editor
-        // after the first rebuild with real content.
         report.AppendLine("  [mask] BC6H " + sizeX + "x" + sizeY +
                           " from " + lightmapTextures.Count + " lightmap textures.");
         return mask;
     }
 
-    // ── Texture2DArray construction ───────────────────────────────────────────
-    // formatSources : textures d'origine (avec importer) dont on lit le format ; les textures redimensionnées/masques n'en ont pas.
+    // Texture2DArray construction
+    // formatSources: original textures (with importer) whose format is read; resized textures/masks have none.
     private static Texture2DArray BuildArray(List<Texture2D> textures, int sizeX, int sizeY, System.Text.StringBuilder report, bool isQuest, List<Texture2D> formatSources = null)
     {
         if (textures.Count == 0) return null;
@@ -810,7 +804,7 @@ public static class LightmapArrayBuilder
 
         if (isQuest)
         {
-            // Format voulu lu dans l'importer (Android), puis repli ASTC HDR 6x6 -> ASTC 6x6 -> RGBAHalf
+            // Desired format read from the importer (Android), then fallback ASTC HDR 6x6 -> ASTC 6x6 -> RGBAHalf
             TextureFormat wanted = ImporterFormat.Resolve("Lightmaps", sources, ImporterFormat.Quest,
                 TextureFormat.ASTC_HDR_6x6, ImporterFormat.IsAstcHdr);
             var candidates = new List<TextureFormat> { wanted };
@@ -836,12 +830,12 @@ public static class LightmapArrayBuilder
             {
                 currentFormat = TextureFormat.RGBAHalf;
                 report.AppendLine("  [format] Quest: RGBAHalf (ASTC fallback)");
-                Debug.LogWarning("[Layered Lighting] L'éditeur ne peut pas lire l'ASTC. Le tableau Quest est généré en RGBAHalf pour éviter un crash.");
+                Debug.LogWarning("[Layered Lighting] The editor cannot read ASTC. The Quest array is generated as RGBAHalf to avoid a crash.");
             }
         }
         else
         {
-            // PC : format lu dans l'importer (Standalone), BC6H par défaut
+            // PC: format read from the importer (Standalone), BC6H by default
             TextureFormat wanted = ImporterFormat.Resolve("Lightmaps", sources, ImporterFormat.PC,
                 TextureFormat.BC6H, ImporterFormat.IsPcHdr);
 
@@ -855,7 +849,7 @@ public static class LightmapArrayBuilder
             {
                 currentFormat = TextureFormat.RGBAHalf;
                 report.AppendLine("  [format] PC: RGBAHalf (" + wanted + " fallback)");
-                Debug.LogWarning("[Layered Lighting] L'éditeur ne peut pas lire le " + wanted + ". Le tableau PC est généré en RGBAHalf pour éviter un crash.");
+                Debug.LogWarning("[Layered Lighting] The editor cannot read " + wanted + ". The PC array is generated as RGBAHalf to avoid a crash.");
             }
         }
 
@@ -929,7 +923,7 @@ public static class LightmapArrayBuilder
             to.SetPixels(from.GetPixels(mipLevel), arrayIndex, mipLevel);
     }
 
-    // ── Material group collection ─────────────────────────────────────────────
+    // Material group collection
     private static Dictionary<string, List<Material>> CollectSpecularMaterialGroups()
     {
         var result = new Dictionary<string, List<Material>>(StringComparer.OrdinalIgnoreCase);
@@ -941,7 +935,7 @@ public static class LightmapArrayBuilder
             string path = AssetDatabase.GetAssetPath(mat);
             if (string.IsNullOrEmpty(path)) continue;
 
-            // Ignorer les matériaux internes Unity et les atlas de polices
+            // Skip Unity internal materials and font atlases
             if (path.Contains("unity_builtin_extra")
                 || mat.name.StartsWith("DroidSans")
                 || mat.name.StartsWith("NotoSans")
@@ -989,7 +983,7 @@ public static class LightmapArrayBuilder
         return parts[1].Trim();
     }
 
-    // ── Project texture scanning ──────────────────────────────────────────────
+    // Project texture scanning
     private static Dictionary<string, string> CollectProjectTextures()
     {
         var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -1004,8 +998,8 @@ public static class LightmapArrayBuilder
         return dict;
     }
 
-    // Was FindRNMSet (3 lookups for X/Y/Z). Now a single lookup, tries the
-    // denoised variant first and falls back to the raw bake.
+    // Looks up the light's transfer texture: denoised variant first,
+    // falls back to the raw bake.
     private static LightmapEntry FindLightmapTexture(string group, string lightName,
         Dictionary<string, string> texturesByName)
     {
@@ -1019,7 +1013,7 @@ public static class LightmapArrayBuilder
         return entry;
     }
 
-    // ── Helpers ───────────────────────────────────────────────────────────────
+    // Helpers
     private static Texture2DArray BuildCookieArray(List<Texture2D> textures, int width, int height)
     {
         if (textures.Count == 0) return null;
@@ -1027,7 +1021,7 @@ public static class LightmapArrayBuilder
         var array = new Texture2DArray(width, height, textures.Count, COOKIE_ARRAY_FORMAT, true, COOKIE_LINEAR)
         {
             wrapMode = TextureWrapMode.Clamp,
-            filterMode = FilterMode.Trilinear,  // ← was Bilinear
+            filterMode = FilterMode.Trilinear,
         };
 
         for (int i = 0; i < textures.Count; i++)

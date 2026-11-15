@@ -3,10 +3,10 @@ using UnityEditor;
 
 public static class LODTools
 {
-    // Constantes pour éviter les magic numbers
-    private const float LOD0_HEIGHT = 0.6f;   // Premier LOD
-    private const float LOD1_HEIGHT = 0.25f;  // Deuxième LOD
-    private const float LAST_LOD_HEIGHT = 0.05f; // Dernier LOD (culled)
+    // Constants to avoid magic numbers
+    private const float LOD0_HEIGHT = 0.6f;   // First LOD
+    private const float LOD1_HEIGHT = 0.25f;  // Second LOD
+    private const float LAST_LOD_HEIGHT = 0.05f; // Last LOD (culled)
     private const float MAX_LOD_GROUP_SIZE = 4f;
 
     [MenuItem("Meenphie/LOD/Set LODs Distances")]
@@ -29,7 +29,6 @@ public static class LODTools
                 lodArray[i] = lods[i];
                 float targetHeight = lodArray[i].screenRelativeTransitionHeight;
 
-                // ⚠️ L'ordre est important (comme ton ancien script)
                 if (i == lods.Length - 1)
                 {
                     targetHeight = LAST_LOD_HEIGHT;

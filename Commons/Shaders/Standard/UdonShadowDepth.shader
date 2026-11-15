@@ -9,9 +9,7 @@
             _Cutoff("Alpha Cutoff", Range(0,1)) = 0.5
         }
 
-        // ------------------------------------------------------------
-        // 1. On écrit une seule fois les fonctions vertex/fragment
-        // ------------------------------------------------------------
+        // 1. Vertex/fragment functions are written once
         CGINCLUDE
         #include "UnityCG.cginc"
 
@@ -71,11 +69,9 @@
 
         ENDCG
 
-        // ------------------------------------------------------------
-        // 2. On déclare maintenant les SubShaders pour chaque RenderType
-        // ------------------------------------------------------------
+        // 2. SubShaders for each RenderType
 
-        // Pour les objets Opaque (pas de test alpha)
+        // For Opaque objects (no alpha test)
         SubShader
         {
             Tags { "RenderType"="Opaque" }
@@ -93,7 +89,7 @@
             }
         }
 
-        // Pour les objets TransparentCutout (cheveux, vêtements troués)
+        // For TransparentCutout objects (hair, cut-out clothing)
         SubShader
         {
             Tags { "RenderType"="TransparentCutout" }

@@ -7,34 +7,32 @@ using VRC.SDKBase;
 public enum LightFaultState { Normal, Broken, Panic, Off }
 
 /// <summary>
-/// Choisit les MAX_LIGHTS lights les plus pertinentes autour du joueur et les envoie au shader
-/// dans le tableau global _UdonLightData :
+/// Selects the MAX_LIGHTS most relevant lights around the player and sends them to the shader
+/// in the global _UdonLightData array:
 ///
 ///   [0]              nbLights, 0, reflectionOn, specularOn
-///   [1 + 8*slot + 0] pos.xyz, intensité au merge
-///              + 1   couleur live.rgb, intensité live (animée par les pannes)
+///   [1 + 8*slot + 0] pos.xyz, intensity at merge time
+///              + 1   live color.rgb, live intensity (animated by faults)
 ///              + 2   forward.xyz, cosOuter
-///              + 3   right.xyz, demi-largeur (area)
-///              + 4   up.xyz, demi-hauteur (area)
-///              + 5   couleur bakée.rgb, flag realtime
-///              + 6   slice lightmap, diffuse on, specular on, group mask
-///              + 7   slice cookie, slot shadow (-1 = aucun), type (0 point / 1 spot / 2 area), cosInner
+///              + 3   right.xyz, half-width (area)
+///              + 4   up.xyz, half-height (area)
+///              + 5   baked color.rgb, realtime flag
+///              + 6   lightmap slice, diffuse on, specular on, group mask
+///              + 7   cookie slice, shadow slot (-1 = none), type (0 point / 1 spot / 2 area), cosInner
 ///
-/// Vocabulaire : "child" = index dans childLights (stable) ; "merged" = index compacté des lights
-/// actives (change à chaque rebuild) ; "slot" = position dans le tableau envoyé au shader (trié par distance).
+/// Vocabulary: "child" = index into childLights (stable); "merged" = compacted index of the active
+/// lights (changes on every rebuild); "slot" = position in the array sent to the shader (sorted by distance).
 /// </summary>
 [UdonBehaviourSyncMode(BehaviourSyncMode.None)]
 public class LightingManager : UdonSharpBehaviour
 {
-    // =================================================================
-    //  CONSTANTES
-    // =================================================================
-    private const int MAX_LIGHTS = 32;          // doit rester cohérent avec _UdonLightData[MAX_LIGHTS * 8 + 1] côté shader
+    // Constants
+    private const int MAX_LIGHTS = 32;          // must stay consistent with _UdonLightData[MAX_LIGHTS * 8 + 1] on the shader side
     private const int SLOT_STRIDE = 8;
     private const int MAX_SHADOW_SLOTS = 1;
 
     private const float MOTION_EPSILON_SQ = 0.000001f;      // 1 mm
-    private const float ROTATION_EPSILON_DOT = 0.9998477f;  // ~2° d'écart
+    private const float ROTATION_EPSILON_DOT = 0.9998477f;  // ~2° difference
     private const float COLOR_EPSILON = 0.004f;
     private const float INTENSITY_EPSILON = 0.001f;
     private const float SMOOTHING_HALF_LIFE = 0.5f;
@@ -45,32 +43,30 @@ public class LightingManager : UdonSharpBehaviour
     private const float PANIC_OFF_MEAN_SLOW = 0.80f;
     private const float PANIC_OFF_MEAN_FAST = 0.02f;
 
-    public const float UPDATE_INTERVAL = 1f / 90f;          // intervalle mini entre deux passes d'upload
-    public const float VIEWER_UPDATE_INTERVAL = 1f / 10f;   // fréquence du re-tri par distance
+    public const float UPDATE_INTERVAL = 1f / 90f;          // minimum interval between two upload passes
+    public const float VIEWER_UPDATE_INTERVAL = 1f / 10f;   // distance re-sort frequency
 
-    // =================================================================
-    //  INSPECTOR
-    // =================================================================
-    [Header("1. Paramètres Globaux (Distance & Perf)")]
-    [Tooltip("Distance globale (m) de chargement des lumières autour du joueur.")]
+    // Inspector
+    [Header("1. Global Settings (Distance & Performance)")]
+    [Tooltip("Global distance (m) within which lights are loaded around the player.")]
     public float rangeScale = 50f;
-    [Tooltip("Intervalle (s) entre deux vérifications des lumières. 0 = chaque frame.")]
+    [Tooltip("Interval (s) between two light checks. 0 = every frame.")]
     public float enabledPollInterval = 0.1f;
-    [Tooltip("Distance minimum avant d'appliquer le culling par angle (évite de faire disparaître les lumières trop proches).")]
+    [Tooltip("Minimum distance before angle culling is applied (prevents lights that are too close from disappearing).")]
     public float coneCullMinDistance = 15f;
 
-    [Header("2. Culling Diffus (Lumière / Ombres)")]
-    [Tooltip("Angle de vue (degrés) pour garder les lumières qui font du DIFFUS. 360 = pas de culling.")]
+    [Header("2. Diffuse Culling (Light / Shadows)")]
+    [Tooltip("View angle (degrees) within which lights that contribute DIFFUSE are kept. 360 = no culling.")]
     public float fovCullAngle = 240f;
 
-    [Header("3. Culling Spéculaire (Reflets)")]
-    [Tooltip("Limite max de slots pour le spéculaire.")]
+    [Header("3. Specular Culling (Reflections)")]
+    [Tooltip("Maximum number of slots used for specular.")]
     [Range(1, MAX_LIGHTS)] public int activeSpecularCount = MAX_LIGHTS;
-    [Tooltip("Distance max (m) où le reflet spéculaire est calculé par le GPU.")]
+    [Tooltip("Maximum distance (m) at which the specular reflection is computed on the GPU.")]
     public float specCameraFadeEnd = 20f;
-    [Tooltip("Marge de sécurité CPU (m) pour éviter que le reflet ne clignote (popping) quand le joueur recule.")]
+    [Tooltip("CPU safety margin (m) to prevent the reflection from flickering (popping) when the player steps back.")]
     public float specCullMargin = 0f;
-    [Tooltip("Angle de vue (degrés) pour garder les lumières qui ne font QUE du SPÉCULAIRE. Attention : trop bas crée du popping quand on tourne la tête.")]
+    [Tooltip("View angle (degrees) within which lights that contribute ONLY SPECULAR are kept. Warning: too low causes popping when turning the head.")]
     public float specularFovCullAngle = 90f;
 
     [Header("4. Lightmaps & Mesh Data")]
@@ -142,7 +138,7 @@ public class LightingManager : UdonSharpBehaviour
     [Range(0f, 1f)] public float audioMasterVolume = 1.0f;
 
     [Header("9. Performance Metrics")]
-    [Tooltip("Décocher pour couper les mesures une fois le réglage terminé.")]
+    [Tooltip("Uncheck to stop measurements once tuning is finished.")]
     public bool collectMetrics = true;
     public float avgShaderUpdatesPerSecond;
     public float avgUdonMsPerFrame;
@@ -162,7 +158,7 @@ public class LightingManager : UdonSharpBehaviour
     [HideInInspector] public int[] childLightGroupIndex;
     [HideInInspector] public AudioClip[] childLightAudioClipOverride;
 
-    // Paramètres d'animation (Broken / Panic)
+    // Animation parameters (Broken / Panic)
     [HideInInspector] public float[] childLightBrokenOnMin;
     [HideInInspector] public float[] childLightBrokenOnMax;
     [HideInInspector] public float[] childLightBrokenOffMin;
@@ -219,46 +215,44 @@ public class LightingManager : UdonSharpBehaviour
         private int _debugUpdateCount;
 #endif
 
-    // =================================================================
-    //  ÉTAT INTERNE  <--- C'EST ICI QU'IL FAUT LE COLLER
-    // =================================================================
-    // ----- cache par child (rempli une fois dans Start) -----
+    // Internal state
+    // Per-child cache (filled once in Start)
     private int _childCount;
     private bool[] _childValid;             // childLights[i] != null
-    private GameObject[] _childObjects;     // évite l.gameObject à chaque poll
+    private GameObject[] _childObjects;     // avoids l.gameObject on every poll
     private Transform[] _childTransforms;
-    private bool[] _childEligible;          // ni directionnelle ni ForceVertex
+    private bool[] _childEligible;          // neither directional nor ForceVertex
     private float[] _childCosOuter;
     private float[] _childCosInner;
     private AudioSource[] _childAudioSources;
-    private bool[] _lastEnabledState;       // enabled && activeInHierarchy vu au dernier poll/rebuild
+    private bool[] _lastEnabledState;       // enabled && activeInHierarchy as seen at the last poll/rebuild
 
-    // ----- fusion (indexé par merged) -----
+    // Merge (indexed by merged)
     private int[] _lightToMerged = new int[0];
     private int[] _mergedToChild;
-    private int[] _mergedToShader;          // merged -> slot shader (-1 = non envoyé)
+    private int[] _mergedToShader;          // merged -> shader slot (-1 = not sent)
     private float[] _mergedBaseIntensity;
     private float[] _mergedLastAnimated;
 
-    // ----- tri et slots -----
+    // Sorting and slots
     private int[] _indices = new int[MAX_LIGHTS];           // slot -> merged
     private int[] _sortBaked;
     private int[] _sortRealtime;
     private float[] _sortBakedDist;
     private float[] _sortRealtimeDist;
-    private int[] _slotMerged = new int[MAX_LIGHTS];        // merged réellement présent dans chaque slot...
-    private int[] _slotShadow = new int[MAX_LIGHTS];        // ... et son slot shadow (fait partie de l'identité du slot)
+    private int[] _slotMerged = new int[MAX_LIGHTS];        // merged actually present in each slot...
+    private int[] _slotShadow = new int[MAX_LIGHTS];        // ... and its shadow slot (part of the slot identity)
     private int _lastFinalCount = -1;
     private int _lastUploadedSlotCount;
 
-    // ----- lights realtime présentes dans un slot, suivies à chaque passe -----
+    // Realtime lights present in a slot, tracked on every pass
     private int _liveCount;
     private int[] _liveChild = new int[MAX_LIGHTS];
     private int[] _liveMerged = new int[MAX_LIGHTS];
     private int[] _liveSlot = new int[MAX_LIGHTS];
 
-    // ----- animation des pannes -----
-    private int[] _animList;                // merged à animer, ordre croissant
+    // Fault animation
+    private int[] _animList;                // merged indices to animate, in ascending order
     private int _animCount;
     private float[] _faultStateTimer;
     private bool[] _faultIsOn;
@@ -266,12 +260,12 @@ public class LightingManager : UdonSharpBehaviour
     private float[] _panicPhase;
     private float[] _brokenSinceToggle;
 
-    // ----- audio -----
-    private int[] _audioChildren;           // children qui ont un AudioSource
+    // Audio
+    private int[] _audioChildren;           // children that have an AudioSource
     private int _audioCount;
     private int _audioPlayingCount;
 
-    // ----- upload shader -----
+    // Shader upload
     private Vector4[] _shaderData = new Vector4[MAX_LIGHTS * SLOT_STRIDE + 1];
     private int _lightDataID;
     private int _diffuseStaticEnabledID;
@@ -280,7 +274,7 @@ public class LightingManager : UdonSharpBehaviour
     private int _realtimeShadowsEnabledID;
     private int _sssEnabledID;
 
-    // ----- temps / joueur -----
+    // Time / player
     private VRCPlayerApi _localPlayer;
     private Transform _thisTransform;
     private Vector3 _viewForward;
@@ -291,25 +285,23 @@ public class LightingManager : UdonSharpBehaviour
     private bool _mergedDirty = true;
     private bool _forceAllLightsRealtime;
 
-    // ----- toggles -----
+    // Toggles
     private bool _diffuseStaticEnabled = true;
     private bool _diffuseRealtimeEnabled = true;
     private bool _specularEnabled = true;
     private bool _reflectionEnabled = true;
-    private bool _directionalEnabled = true;    // N·L analytique sur le transfert lightmap (voir cginc)
+    private bool _directionalEnabled = true;    // analytic N·L on the lightmap transfer (see cginc)
     private bool _realtimeShadowsEnabled = true;
     private bool _sssEnabled = true;
 
-    // ----- métriques -----
+    // Metrics
     private float _emaShaderUpdatesPerSecond;
     private float _emaUdonMs;
     private float _lastRateUpdateTime;
     private int _shaderUpdateCounter;
 
 
-    // =================================================================
-    //  INITIALISATION
-    // =================================================================
+    // Initialization
     public void MarkDirty()
     {
         _mergedDirty = true;
@@ -357,7 +349,7 @@ public class LightingManager : UdonSharpBehaviour
             LogSetupSummary();
 #endif
 
-        // Premier caster d'ombre : la première light active qui projette des ombres
+        // First shadow caster: the first active light that casts shadows
         if (activeShadowChildIndex < 0)
         {
             for (int i = 0; i < _childCount; i++)
@@ -376,7 +368,7 @@ public class LightingManager : UdonSharpBehaviour
         }
     }
 
-    // Globals qui ne changent pas pendant la partie (envoyés une seule fois)
+    // Globals that do not change during the session (sent once)
     private void UploadStaticGlobals()
     {
         int layerArrayID = VRCShader.PropertyToID("_UdonLightmapArray");
@@ -438,7 +430,7 @@ public class LightingManager : UdonSharpBehaviour
         return _forceAllLightsRealtime || childLightIsRealtime[childIndex];
     }
 
-    // Globals des mesh arrays + material table. Posés une fois au Start, jamais réécrits en jeu.
+    // Mesh array and material table globals. Set once at Start, never rewritten at runtime.
     private void PushMeshArrayGlobals()
     {
 #if UNITY_ANDROID
@@ -468,7 +460,7 @@ public class LightingManager : UdonSharpBehaviour
         VRCShader.SetGlobalTexture(VRCShader.PropertyToID("_UdonRoughnessArray"), meshRoughness);
         VRCShader.SetGlobalTexture(VRCShader.PropertyToID("_UdonEmissionArray"), meshEmission);
         VRCShader.SetGlobalTexture(VRCShader.PropertyToID("_UdonMaterialTable"), materialTable);
-        // Unity ne renseigne pas _TexelSize pour une texture globale : sans ça, _UdonMaterialRow lit toujours la colonne 0.
+        // Unity does not populate _TexelSize for a global texture: without it, _UdonMaterialRow always reads column 0.
         if (materialTable != null)
             VRCShader.SetGlobalVector(VRCShader.PropertyToID("_UdonMaterialTable_TexelSize"),
                 new Vector4(1f / materialTable.width, 1f / materialTable.height, materialTable.width, materialTable.height));
@@ -484,7 +476,7 @@ public class LightingManager : UdonSharpBehaviour
         VRCShader.SetGlobalTexture(VRCShader.PropertyToID("_UdonMaterialTable"), null);
     }
 
-    // Tout ce qui est calculé une fois par child : références, éligibilité, angles, audio, état de référence.
+    // Everything computed once per child: references, eligibility, angles, audio, reference state.
     private void CacheChildData()
     {
         int n = _childCount;
@@ -560,7 +552,7 @@ public class LightingManager : UdonSharpBehaviour
         _mergedBaseIntensity = new float[cap];
         _mergedLastAnimated = new float[cap];
 
-        // Dimensionnés sur le nombre de lights (et plus sur MAX_LIGHTS) : pas de dépassement si > 32 lights
+        // Sized on the number of lights (no longer on MAX_LIGHTS): no overflow with more than 32 lights
         _animList = new int[cap];
         _sortBaked = new int[cap];
         _sortRealtime = new int[cap];
@@ -609,7 +601,7 @@ public class LightingManager : UdonSharpBehaviour
         }
     }
 
-    // ----- redimensionnement des tableaux inspector (un overload par type : pas de génériques en U#) -----
+    // Resizing of the inspector arrays (one overload per type: no generics in U#)
     private Texture2D[] ResizeOrDefault(Texture2D[] arr, int cap, Texture2D def)
     {
         if (arr != null && arr.Length == cap) return arr;
@@ -728,14 +720,12 @@ public class LightingManager : UdonSharpBehaviour
         _isReady = cap > 0;
     }
 
-    // =================================================================
-    //  CYCLE DE VIE
-    // =================================================================
+    // Lifecycle
     void OnEnable()
     {
         if (_isReady) PushMeshArrayGlobals();
         if (_localPlayer == null) return;
-        // Des lights ont pu changer pendant que le manager était désactivé : on reconstruit tout.
+        // Lights may have changed while the manager was disabled: rebuild everything.
         _mergedDirty = true;
         _lastFinalCount = -1;
         _viewerTickTimer = 0f;
@@ -757,7 +747,7 @@ public class LightingManager : UdonSharpBehaviour
         _audioPlayingCount = 0;
     }
 
-    // Re-tri immédiat (sans rebuild) : à appeler après un changement de réglage global.
+    // Immediate re-sort (no rebuild): call after a global setting change.
     public void ForceRefresh()
     {
         _lastFinalCount = -1;
@@ -766,7 +756,7 @@ public class LightingManager : UdonSharpBehaviour
         _tickAccumDt = 0f;
     }
 
-    // Rebuild + re-tri immédiats : à appeler après avoir activé/désactivé une light.
+    // Immediate rebuild + re-sort: call after enabling/disabling a light.
     public void OnLightsChanged()
     {
         _mergedDirty = true;
@@ -793,9 +783,7 @@ public class LightingManager : UdonSharpBehaviour
         }
     }
 
-    // =================================================================
-    //  BOUCLE PRINCIPALE
-    // =================================================================
+    // Main loop
     public override void PostLateUpdate()
     {
         float startTime = collectMetrics ? Time.realtimeSinceStartup : 0f;
@@ -838,7 +826,7 @@ public class LightingManager : UdonSharpBehaviour
             }
             else if (intervalElapsed)
             {
-                // Chemin rapide : seules les lights realtime présentes dans un slot sont relues
+                // Fast path: only the realtime lights present in a slot are re-read
                 if (UpdateLiveData()) UploadLightData();
                 _tickAccumDt = 0f;
             }
@@ -850,8 +838,8 @@ public class LightingManager : UdonSharpBehaviour
         if (collectMetrics) UpdateMetrics(startTime, dt);
     }
 
-    // true dès qu'une light a changé d'état actif depuis le dernier rebuild.
-    // Le rebuild resynchronise _lastEnabledState pour toutes les lights, inutile de continuer la boucle.
+    // true as soon as a light has changed active state since the last rebuild.
+    // The rebuild resyncs _lastEnabledState for all lights, so there is no need to continue the loop.
     private bool PollEnabledStates()
     {
         for (int i = 0; i < _childCount; i++)
@@ -913,8 +901,8 @@ public class LightingManager : UdonSharpBehaviour
         bool mergedRebuilt = false;
         if (_mergedDirty) { BuildMergedGroups(); _mergedDirty = false; mergedRebuilt = true; }
 
-        // Le tri (et tout ce qui en dépend) n'est refait que toutes les VIEWER_UPDATE_INTERVAL
-        // ou après un rebuild ; entre-temps _indices et les maps slot restent valides.
+        // Sorting (and everything that depends on it) is only redone every VIEWER_UPDATE_INTERVAL
+        // or after a rebuild; in between, _indices and the slot maps remain valid.
         bool viewerDue = mergedRebuilt || _viewerTickTimer >= VIEWER_UPDATE_INTERVAL || _lastFinalCount < 0;
         int finalCount = _lastFinalCount;
         if (viewerDue)
@@ -964,9 +952,7 @@ public class LightingManager : UdonSharpBehaviour
         _lastFinalCount = finalCount;
     }
 
-    // =================================================================
-    //  FUSION / TRI / UPLOAD
-    // =================================================================
+    // Merge / sort / upload
     public void BuildMergedGroups()
     {
         if (!_isReady || mergedPos == null) return;
@@ -974,8 +960,8 @@ public class LightingManager : UdonSharpBehaviour
         mergedCount = 0;
         _animCount = 0;
         _liveCount = 0;
-        _lastFinalCount = -1;   // les index merged viennent de changer : le prochain Tick doit re-trier
-                                // Les index merged sont recompactés : le cache "ce que contient chaque slot" est périmé.
+        _lastFinalCount = -1;   // merged indices have just changed: the next Tick must re-sort
+                                // Merged indices are recompacted: the "what each slot contains" cache is stale.
         for (int i = 0; i < MAX_LIGHTS; i++) { _slotMerged[i] = -1; _slotShadow[i] = -1; }
 
         for (int li = 0; li < _childCount; li++)
@@ -993,7 +979,7 @@ public class LightingManager : UdonSharpBehaviour
             bool isRealtime = IsEffectivelyRealtime(li);
             LightFaultState faultState = childLightFaultState[li];
 
-            // Une seule lecture par propriété (chaque appel Unity coûte cher en Udon)
+            // A single read per property (each Unity call is expensive in Udon)
             Vector3 pos = t.position;
             Vector3 right = t.right;
             Vector3 up = t.up;
@@ -1006,7 +992,7 @@ public class LightingManager : UdonSharpBehaviour
 
             if (isRealtime)
             {
-                // Aligne l'état de référence : UpdateLiveData ne ré-écrira pas ce qu'on vient de lire
+                // Align the reference state: UpdateLiveData will not rewrite what was just read
                 lastLightPositions[li] = pos;
                 lastLightRotations[li] = t.rotation;
                 lastLightIntensities[li] = liveIntensity;
@@ -1034,8 +1020,8 @@ public class LightingManager : UdonSharpBehaviour
             _mergedToShader[mi] = -1;
             _lightToMerged[li] = mi;
 
-            // À animer : pannes actives, ou retour progressif à 1 après une panne.
-            // Une light Off n'est jamais animée (sinon elle forcerait un Tick complet à chaque frame).
+            // To animate: active faults, or gradual return to 1 after a fault.
+            // An Off light is never animated (otherwise it would force a full Tick on every frame).
             if (faultState != LightFaultState.Off
                 && (faultState != LightFaultState.Normal || Mathf.Abs(_faultIntensity[li] - 1f) > INTENSITY_EPSILON))
             {
@@ -1047,8 +1033,8 @@ public class LightingManager : UdonSharpBehaviour
         }
     }
 
-    // Candidats : baked d'abord (triés par distance), puis realtime (triés par distance), dans la limite de MAX_LIGHTS.
-    // Les distances sont calculées une seule fois et l'insertion triée est faite au fil de l'eau.
+    // Candidates: baked first (sorted by distance), then realtime (sorted by distance), up to MAX_LIGHTS.
+    // Distances are computed once and the sorted insertion is done on the fly.
     public int SortNearest(Vector3 viewerPos)
     {
         RefreshRealtimeMergedTransforms();
@@ -1076,9 +1062,9 @@ public class LightingManager : UdonSharpBehaviour
             float dx = vx - mp.x, dy = vy - mp.y, dz = vz - mp.z;
             float distSq = dx * dx + dy * dy + dz * dz;
             if (distSq > maxDistSq) continue;
-            if (!canDiffuse && distSq > specCullDistSq) continue;   // spéculaire seul : hors portée caméra
+            if (!canDiffuse && distSq > specCullDistSq) continue;   // specular only: out of camera range
 
-            // Culling conique, seulement au-delà de coneCullMinDistance (évite le popping des lights proches)
+            // Cone culling, only beyond coneCullMinDistance (avoids popping of nearby lights)
             if (distSq > minDistSqForCone)
             {
                 float dist = Mathf.Sqrt(distSq);
@@ -1086,7 +1072,7 @@ public class LightingManager : UdonSharpBehaviour
                 if (cosAngle < (canDiffuse ? cosHalfFovGeneral : cosHalfFovSpecular)) continue;
             }
 
-            // Insertion triée (stable : à distance égale, l'ordre merged est conservé)
+            // Sorted insertion (stable: at equal distance, merged order is preserved)
             if (IsEffectivelyRealtime(_mergedToChild[i]))
             {
                 int j = realtimeCount - 1;
@@ -1129,7 +1115,7 @@ public class LightingManager : UdonSharpBehaviour
         return count;
     }
 
-    // merged -> slot, et liste compacte des lights realtime à suivre (hors Off : leur intensité est forcée à 0)
+    // merged -> slot, and compact list of realtime lights to track (excluding Off: their intensity is forced to 0)
     private void RebuildSlotMaps(int finalCount)
     {
         for (int i = 0; i < mergedCount; i++) _mergedToShader[i] = -1;
@@ -1158,7 +1144,7 @@ public class LightingManager : UdonSharpBehaviour
         ForceRefresh();
     }
 
-    // Pratique si le script de pickup ne connaît pas son propre index
+    // Handy if the pickup script does not know its own index
     public void SetShadowCasterLightByLight(Light targetLight)
     {
         if (childLights == null) return;
@@ -1181,7 +1167,7 @@ public class LightingManager : UdonSharpBehaviour
             return;
 
         int mi = _lightToMerged[activeShadowChildIndex];
-        if (mi < 0) return;                                          // light désactivée / hors merge
+        if (mi < 0) return;                                          // light disabled / not merged
         if (!mergedCastShadow[mi]) return;                           // Shadow Type = None
         if (mergedFaultState[mi] == LightFaultState.Off) return;
 
@@ -1189,7 +1175,7 @@ public class LightingManager : UdonSharpBehaviour
         mergedToShadowSlot[mi] = 0;
     }
 
-    // Quel transform le composant qui rend les shadow cameras doit-il utiliser pour ce slot ? (null = slot libre)
+    // Which transform should the component that renders the shadow cameras use for this slot? (null = free slot)
     public Transform GetShadowSlotTransform(int slot)
     {
         if (slot < 0 || slot >= MAX_SHADOW_SLOTS) return null;
@@ -1200,8 +1186,8 @@ public class LightingManager : UdonSharpBehaviour
         return _childTransforms[li];
     }
 
-    // Ne réécrit que les slots dont le contenu a changé. L'identité d'un slot = (merged, slot shadow) :
-    // changer de caster d'ombre doit ré-uploader l'ancien et le nouveau même si leur index n'a pas bougé.
+    // Only rewrites slots whose content has changed. A slot's identity = (merged, shadow slot):
+    // changing the shadow caster must re-upload the old and the new one even if their index has not moved.
     private void FillUploadBuffers(int finalCount)
     {
         _shaderData[0] = new Vector4((float)finalCount, 0f, _reflectionEnabled ? 1f : 0f, _specularEnabled ? 1f : 0f);
@@ -1231,10 +1217,10 @@ public class LightingManager : UdonSharpBehaviour
 
             _slotMerged[i] = idx;
             _slotShadow[i] = shadowSlot;
-            _mergedLastAnimated[idx] = -1f;     // force la ré-écriture de l'intensité animée
+            _mergedLastAnimated[idx] = -1f;     // forces the animated intensity to be rewritten
         }
 
-        // Slots qui viennent de se libérer
+        // Slots that have just been freed
         int clearUpTo = Mathf.Max(finalCount, _lastUploadedSlotCount);
         for (int i = finalCount; i < clearUpTo; i++)
         {
@@ -1248,10 +1234,8 @@ public class LightingManager : UdonSharpBehaviour
         _lastUploadedSlotCount = finalCount;
     }
 
-    // =================================================================
-    //  LIGHTS REALTIME (suivi par frame)
-    // =================================================================
-    // Ne parcourt que les lights realtime présentes dans un slot, et ne ré-écrit que ce qui a changé.
+    // Realtime lights (per-frame tracking)
+    // Only walks the realtime lights present in a slot, and only rewrites what has changed.
     private bool UpdateLiveData()
     {
         bool changed = false;
@@ -1315,17 +1299,15 @@ public class LightingManager : UdonSharpBehaviour
                 lastLightColors[li] = new Vector3(lColor.r, lColor.g, lColor.b);
 
                 _shaderData[baseIdx + 1] = vCol;
-                // Si la light est en panne, l'animation doit re-poser son intensité animée juste après
+                // If the light is faulted, the animation must re-set its animated intensity right after
                 _mergedLastAnimated[mi] = -1f;
             }
         }
         return changed;
     }
 
-    // =================================================================
-    //  PANNES (Broken / Panic) ET AUDIO
-    // =================================================================
-    // Ne parcourt que _animList ; une light en sort dès qu'elle est stabilisée à 1.
+    // Faults (Broken / Panic) and audio
+    // Only walks _animList; a light leaves it as soon as it has settled at 1.
     private bool TickPhysicalAnimation(float dt)
     {
         if (_animCount == 0) return false;
@@ -1339,7 +1321,7 @@ public class LightingManager : UdonSharpBehaviour
             LightFaultState state = mergedFaultState[mi];
 
             bool isFaulted = state != LightFaultState.Normal;
-            if (!isFaulted && Mathf.Abs(_faultIntensity[li] - 1f) <= INTENSITY_EPSILON) continue;  // stabilisée
+            if (!isFaulted && Mathf.Abs(_faultIntensity[li] - 1f) <= INTENSITY_EPSILON) continue;  // settled
 
             _animList[keep] = mi;
             keep++;
@@ -1348,7 +1330,7 @@ public class LightingManager : UdonSharpBehaviour
             float animated = _mergedBaseIntensity[mi] * newIntensity;
 
             int si = _mergedToShader[mi];
-            if (si < 0) continue;   // la panne continue de tourner même si la light n'est pas envoyée
+            if (si < 0) continue;   // the fault keeps running even if the light is not sent
             if (Mathf.Abs(animated - _mergedLastAnimated[mi]) <= INTENSITY_EPSILON) continue;
 
             _mergedLastAnimated[mi] = animated;
@@ -1374,8 +1356,8 @@ public class LightingManager : UdonSharpBehaviour
         offMean = Mathf.Lerp(PANIC_OFF_MEAN_SLOW, PANIC_OFF_MEAN_FAST, t);
     }
 
-    // state vaut Broken ou Panic (les lights Off ne sont jamais animées). Les paramètres sont lus
-    // directement dans les tableaux child : une modification en inspector est prise en compte tout de suite.
+    // state is Broken or Panic (Off lights are never animated). Parameters are read
+    // directly from the child arrays: an inspector change is picked up immediately.
     private float TickFault(int li, LightFaultState state, float dt)
     {
         if (state == LightFaultState.Panic)
@@ -1400,7 +1382,7 @@ public class LightingManager : UdonSharpBehaviour
             {
                 baseIntensity = _panicTargetIntensity[li];
 
-                // ── Bruit organique : 2 sinus à ratio irrationnel → non périodique
+                // Organic noise: two sines with an irrational ratio, so non-periodic
                 float noiseAmount = childLightPanicNoiseAmount[li];
                 if (noiseAmount > 0.0001f)
                 {
@@ -1408,24 +1390,24 @@ public class LightingManager : UdonSharpBehaviour
                     float n1 = Mathf.Sin(phase) * 0.5f + 0.5f;
                     float n2 = Mathf.Sin(phase * 2.71f + 1.3f + _panicPhase[li]) * 0.5f + 0.5f;
                     float noise = n1 * 0.6f + n2 * 0.4f;
-                    // noise=1 → pleine intensité ; noise=0 → (1 - noiseAmount) minimum
+                    // noise=1: full intensity; noise=0: (1 - noiseAmount) minimum
                     baseIntensity *= 1f - noiseAmount * (1f - noise);
                 }
 
-                // ── Ghost spike : effondrement bref et imprévisible
+                // Ghost spike: brief, unpredictable collapse
                 float ghostRate = childLightPanicGhostRate[li];
                 if (ghostRate > 0f && Random.value < ghostRate * dt)
                     baseIntensity *= Random.Range(0.03f, 0.15f);
             }
             else
             {
-                // ── Ember : filament encore chaud qui pulse faiblement dans le noir
+                // Ember: a still-hot filament that pulses faintly in the dark
                 float ember = childLightPanicEmber[li];
                 if (ember > 0.0001f)
                 {
                     float phase = Time.time * 4.7f + _panicPhase[li] * 1.9f;
                     float flicker = Mathf.Sin(phase) * 0.5f + 0.5f;
-                    baseIntensity = ember * flicker * flicker;   // carré → surtout 0, éclairs rares
+                    baseIntensity = ember * flicker * flicker;   // squared: mostly 0, rare flashes
                 }
                 else
                 {
@@ -1437,7 +1419,7 @@ public class LightingManager : UdonSharpBehaviour
             return _faultIntensity[li];
         }
 
-        // ── Broken — the lamp is dying and it knows it ────────────────────
+        // Broken
         float fadeSpeed = childLightBrokenFadeSpeed[li];
         float sputterAmount = childLightBrokenSputter[li];
 
@@ -1460,7 +1442,7 @@ public class LightingManager : UdonSharpBehaviour
         {
             target = childLightBrokenOnIntensity[li];
 
-            // 1) Sputter au turn-on : le filament essaie de "prendre"
+            // 1) Sputter at turn-on: the filament tries to "catch"
             if (sputterAmount > 0.0001f && _brokenSinceToggle[li] < 0.35f)
             {
                 float catchT = _brokenSinceToggle[li] / 0.35f;
@@ -1469,7 +1451,7 @@ public class LightingManager : UdonSharpBehaviour
                 target *= 1f - sputterAmount * catchEnv * (1f - osc);
             }
 
-            // 2) Respiration organique pendant le ON stable
+            // 2) Organic breathing while steadily ON
             float noiseAmount = childLightBrokenNoiseAmount[li];
             if (noiseAmount > 0.0001f)
             {
@@ -1479,7 +1461,7 @@ public class LightingManager : UdonSharpBehaviour
                 target *= 1f - noiseAmount * (1f - noise);
             }
 
-            // 3) Dying flicker sur les 0.4 dernières secondes du ON
+            // 3) Dying flicker over the last 0.4 seconds of ON
             if (sputterAmount > 0.0001f && _faultStateTimer[li] < 0.4f)
             {
                 float dieT = 1f - (_faultStateTimer[li] / 0.4f);
@@ -1490,7 +1472,7 @@ public class LightingManager : UdonSharpBehaviour
         }
         else
         {
-            // 4) Braise résiduelle dans le OFF — le filament reste chaud
+            // 4) Residual ember while OFF
             float ember = childLightBrokenEmber[li];
             if (ember > 0.0001f)
             {
@@ -1510,8 +1492,8 @@ public class LightingManager : UdonSharpBehaviour
         return _faultIntensity[li];
     }
 
-    // Appelé seulement après un rebuild, pendant qu'une panne est animée, ou tant qu'un son joue :
-    // sinon rien ne peut avoir changé côté audio.
+    // Called only after a rebuild, while a fault is animating, or while a sound is playing:
+    // otherwise nothing can have changed on the audio side.
     private void TickAudio()
     {
         int playing = 0;
@@ -1557,7 +1539,7 @@ public class LightingManager : UdonSharpBehaviour
         _audioPlayingCount = playing;
     }
 
-    // Pousse tout de suite l'intensité courante d'une light qu'on vient de réparer
+    // Immediately pushes the current intensity of a light that was just repaired
     public void FlushRestoredLight(int li)
     {
         if (_lightToMerged == null || li < 0 || li >= _lightToMerged.Length) return;
@@ -1571,9 +1553,7 @@ public class LightingManager : UdonSharpBehaviour
         _mergedLastAnimated[mi] = c.w;
     }
 
-    // =================================================================
-    //  UTILITAIRES
-    // =================================================================
+    // Utilities
     private static float Sq(float x) => x * x;
 
     private static float ComputeCosOuter(LightType type, float spotAngleDegrees)
@@ -1592,7 +1572,7 @@ public class LightingManager : UdonSharpBehaviour
         return Mathf.Cos(angleInner);
     }
 
-    // 0 = point, 1 = spot, 2 = area (déduit de cosOuter, voir ComputeCosOuter)
+    // 0 = point, 1 = spot, 2 = area (derived from cosOuter, see ComputeCosOuter)
     private static int GetLightTypeInt(float cosOuter)
     {
         if (cosOuter < -0.9f) return 0;
@@ -1600,16 +1580,14 @@ public class LightingManager : UdonSharpBehaviour
         return 1;
     }
 
-    // =================================================================
-    //  TOGGLES (Diffuse static / realtime, Specular, Reflection, Directional, SSS, Shadows)
-    // =================================================================
+    // Toggles (Diffuse static / realtime, Specular, Reflection, Directional, SSS, Shadows)
     public void ToggleDiffuseStatic() => SetDiffuseStatic(!_diffuseStaticEnabled);
 
     public void SetDiffuseStatic(bool enabled)
     {
         _diffuseStaticEnabled = enabled;
         VRCShader.SetGlobalFloat(_diffuseStaticEnabledID, enabled ? 1f : 0f);
-        ForceRefresh();     // change l'éligibilité dans SortNearest : re-tri immédiat
+        ForceRefresh();     // changes eligibility in SortNearest: immediate re-sort
     }
 
     public void ToggleDiffuseRealtime() => SetDiffuseRealtime(!_diffuseRealtimeEnabled);
@@ -1628,7 +1606,7 @@ public class LightingManager : UdonSharpBehaviour
         _specularEnabled = enabled;
         _shaderData[0] = new Vector4(_shaderData[0].x, _shaderData[0].y, _shaderData[0].z, enabled ? 1f : 0f);
         UploadLightData();
-        // Dans les deux sens : couper le spéculaire libère les slots des lights qui ne servaient qu'à ça
+        // Both ways: turning specular off frees the slots of lights that were only there for it
         ForceRefresh();
     }
 
@@ -1641,7 +1619,7 @@ public class LightingManager : UdonSharpBehaviour
         UploadLightData();
     }
 
-    // N·L analytique appliqué au transfert lightmap baké (voir LayeredLightmapLighting.cginc)
+    // Analytic N·L applied to the baked lightmap transfer (see LayeredLightmapLighting.cginc)
     public void ToggleDirectional() => SetDirectional(!_directionalEnabled);
 
     public void SetDirectional(bool enabled)
@@ -1660,7 +1638,7 @@ public class LightingManager : UdonSharpBehaviour
 
     public void ToggleRealtimeShadows() => SetRealtimeShadows(!_realtimeShadowsEnabled);
 
-    // Coupe le sample de la shadow map ET le rendu de la shadow cam (n'affecte pas l'éligibilité des lights)
+    // Turns off the shadow map sample AND the shadow cam render (does not affect light eligibility)
     public void SetRealtimeShadows(bool enabled)
     {
         _realtimeShadowsEnabled = enabled;
@@ -1684,13 +1662,11 @@ public class LightingManager : UdonSharpBehaviour
     public bool IsRealtimeShadowsEnabled() => _realtimeShadowsEnabled;
     public bool IsSSSEnabled() => _sssEnabled;
 
-    // =================================================================
-    //  DEBUG (éditeur uniquement)
-    // =================================================================
+    // Debug (editor only)
 #if UNITY_EDITOR
-        // Résumé de configuration au Start. Repère les causes classiques d'une scène noire : pas de Light Layer Array
-        // pour la plateforme courante (UNITY_ANDROID est défini dans l'éditeur quand le build target est Android),
-        // lights baked sans lightmap slice, références manquantes, aucune light.
+        // Configuration summary at Start. Spots the classic causes of a black scene: no Light Layer Array
+        // for the current platform (UNITY_ANDROID is defined in the editor when the build target is Android),
+        // baked lights without a lightmap slice, missing references, no lights.
         private void LogSetupSummary()
         {
 #if UNITY_ANDROID
@@ -1716,24 +1692,24 @@ public class LightingManager : UdonSharpBehaviour
             }
 
             Debug.Log("[LightingManager] " + _childCount + " lights (" + realtime + " realtime, " + baked
-                      + " baked) - Light Layer Array " + platform + " : " + (layerArrayOk ? "OK" : "MANQUANTE"));
-            Debug.Log("[LightingManager] " + reflectionProbeCount + " probe(s) réflexion envoyée(s) au shader.");
+                      + " baked) - Light Layer Array " + platform + " : " + (layerArrayOk ? "OK" : "MISSING"));
+            Debug.Log("[LightingManager] " + reflectionProbeCount + " reflection probe(s) sent to the shader.");
             if (reflectionProbeCount == 0)
-                Debug.LogWarning("[LightingManager] Aucune reflection probe envoyée au shader : les reflets seront noirs.");
+                Debug.LogWarning("[LightingManager] No reflection probe sent to the shader: reflections will be black.");
             if (_forceAllLightsRealtime)
-                Debug.LogWarning("[LightingManager] Aucune Light Layer Array pour " + platform
-                                 + " : toutes les lights sont traitées comme realtime jusqu'au prochain bake.");
+                Debug.LogWarning("[LightingManager] No Light Layer Array for " + platform
+                                 + ": all lights are treated as realtime until the next bake.");
 
             if (_childCount == 0)
-                Debug.LogWarning("[LightingManager] childLights est vide : aucune light ne sera envoyée au shader (scène noire).");
+                Debug.LogWarning("[LightingManager] childLights is empty: no light will be sent to the shader (black scene).");
             if (!layerArrayOk && baked > 0)
-                Debug.LogWarning("[LightingManager] Pas de Light Layer Array pour " + platform
-                                 + " : le diffus baké est désactivé, seules les lights realtime éclairent.");
+                Debug.LogWarning("[LightingManager] No Light Layer Array for " + platform
+                                 + ": baked diffuse is disabled, only realtime lights illuminate.");
             if (bakedNoSlice > 0)
                 Debug.LogWarning("[LightingManager] " + bakedNoSlice
-                                 + " light(s) baked sans lightmap slice (-1) : aucun diffus pour elles.");
+                                 + " baked light(s) without a lightmap slice (-1): no diffuse for them.");
             if (missing > 0)
-                Debug.LogWarning("[LightingManager] " + missing + " référence(s) manquante(s) dans childLights.");
+                Debug.LogWarning("[LightingManager] " + missing + " missing reference(s) in childLights.");
         }
 
         private void UpdateEditorStats(int finalCount, Vector3 viewerPos)
@@ -1769,21 +1745,19 @@ public class LightingManager : UdonSharpBehaviour
 #endif
 
 #if !COMPILER_UDONSHARP && UNITY_EDITOR
-        // =================================================================
-        //  APERÇU EN MODE ÉDITION (C# seulement : jamais compilé par U#)
-        // =================================================================
-        // Hors Play, le programme Udon ne tourne pas : personne n'envoie _UdonLightData ni les globals au shader,
-        // qui lit des zéros (loopCount = 0, toggles à 0) et rend noir. On les pousse donc ici, depuis OnValidate
-        // (appelé au chargement de la scène, à la sortie du Play et à chaque modification du manager), depuis le
-        // LightInspector et depuis le menu contextuel du composant.
-        // Tout passe par des tampons statiques privés : aucun champ sérialisé du manager n'est modifié.
-        // Aperçu simplifié : pas de culling conique, pas d'animation de pannes, pas de shadow map.
+        // Edit-mode preview (C# only: never compiled by U#)
+        // Outside Play mode, the Udon program does not run: nobody sends _UdonLightData or the globals to the shader,
+        // which reads zeros (loopCount = 0, toggles at 0) and renders black. They are therefore pushed here, from OnValidate
+        // (called on scene load, on exiting Play mode and on every manager change), from the LightInspector
+        // and from the component's context menu.
+        // Everything goes through private static buffers: no serialized field of the manager is modified.
+        // Simplified preview: no cone culling, no fault animation, no shadow map.
         private static readonly Vector4[] _previewData = new Vector4[MAX_LIGHTS * SLOT_STRIDE + 1];
         private static bool _previewQueued;
         private static bool _previewWarnedLayerMissing;
 
-        // Repoussé à la fin de la frame d'éditeur (au chargement de la scène, les autres objets ne sont pas
-        // forcément prêts pendant OnValidate) et dédoublonné.
+        // Deferred to the end of the editor frame (on scene load, other objects are not necessarily
+        // ready during OnValidate) and deduplicated.
         public void QueuePreviewRefresh()
         {
             if (Application.isPlaying || _previewQueued || !gameObject.scene.IsValid()) return;
@@ -1810,7 +1784,7 @@ public class LightingManager : UdonSharpBehaviour
             if (isActiveAndEnabled)
                 BuildPreviewData(PreviewViewerPosition(), _previewData, !HasPlatformLightLayerArray());
             else
-                _previewData[0] = new Vector4(0f, 0f, 1f, 1f);   // manager désactivé : aucune light, comme en jeu
+                _previewData[0] = new Vector4(0f, 0f, 1f, 1f);   // manager disabled: no lights, as in play mode
 
             Shader.SetGlobalVectorArray("_UdonLightData", _previewData);
             UnityEditorInternal.InternalEditorUtility.RepaintAllViews();
@@ -1824,7 +1798,7 @@ public class LightingManager : UdonSharpBehaviour
             return transform.position;
         }
 
-        // Mêmes noms et mêmes valeurs par défaut que UploadStaticGlobals + l'état initial des toggles.
+        // Same names and default values as UploadStaticGlobals + the initial state of the toggles.
         private void ApplyPreviewGlobals()
         {
 #if UNITY_ANDROID
@@ -1841,8 +1815,8 @@ public class LightingManager : UdonSharpBehaviour
             {
                 _previewWarnedLayerMissing = layerMissing;
                 if (layerMissing)
-                    Debug.LogWarning("[LightingManager] Aperçu Édition : pas de Light Layer Array pour " + platform
-                                     + ", le diffus baké restera noir.");
+                    Debug.LogWarning("[LightingManager] Edit mode preview: no Light Layer Array for " + platform
+                                     + ", baked diffuse will stay black.");
             }
 
             Shader.SetGlobalTexture("_UdonLightmapArray", layerArray);
@@ -1884,9 +1858,9 @@ public class LightingManager : UdonSharpBehaviour
 #endif
         }
 
-        // Même disposition et mêmes règles de tri que BuildMergedGroups / SortNearest / FillUploadBuffers.
-        // Éligibles : actives, ni directionnelles ni "Not Important", diffuse ou spéculaire activé, dans rangeScale.
-        // Ordre : baked d'abord (par distance), puis realtime (par distance), dans la limite de MAX_LIGHTS.
+        // Same layout and sorting rules as BuildMergedGroups / SortNearest / FillUploadBuffers.
+        // Eligible: active, neither directional nor "Not Important", diffuse or specular enabled, within rangeScale.
+        // Order: baked first (by distance), then realtime (by distance), up to MAX_LIGHTS.
         private int BuildPreviewData(Vector3 viewer, Vector4[] dest, bool forceAllRealtime)
         {
             int n = childLights.Length;
@@ -1909,7 +1883,7 @@ public class LightingManager : UdonSharpBehaviour
                 float distSq = dx * dx + dy * dy + dz * dz;
                 if (distSq > maxDistSq) continue;
 
-                // insertion triée stable, comme SortNearest
+                // stable sorted insertion, as in SortNearest
                 if (forceAllRealtime || PreviewAt(childLightIsRealtime, li, true))
                 {
                     int j = realtimeCount - 1;
@@ -1939,7 +1913,7 @@ public class LightingManager : UdonSharpBehaviour
             }
 
             int count = Mathf.Min(bakedCount + realtimeCount, MAX_LIGHTS);
-            dest[0] = new Vector4((float)count, 0f, 1f, 1f);   // nb lights, -, reflections on, specular on
+            dest[0] = new Vector4((float)count, 0f, 1f, 1f);   // light count, -, reflections on, specular on
 
             for (int slot = 0; slot < count; slot++)
             {

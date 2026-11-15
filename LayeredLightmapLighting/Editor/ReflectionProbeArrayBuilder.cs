@@ -111,7 +111,7 @@ public class ReflectionProbeArrayBuilder : EditorWindow
     {
         if (Object.FindObjectOfType<LightingManager>() == null)
         {
-            Debug.LogError("Aucun LightingManager trouvé dans la scène.");
+            Debug.LogError("No LightingManager found in the scene.");
             return;
         }
 
@@ -123,15 +123,15 @@ public class ReflectionProbeArrayBuilder : EditorWindow
         if (probePlan == null) throw new System.ArgumentNullException(nameof(probePlan));
         ResetTempBuffers();
         LightingManager mgr = Object.FindObjectOfType<LightingManager>();
-        if (mgr == null) { Debug.LogError("Aucun LightingManager trouvé dans la scène."); return; }
+        if (mgr == null) { Debug.LogError("No LightingManager found in the scene."); return; }
 
         ReflectionProbe[] probes = probePlan.Probes;
 
-        if (probes.Length == 0) { Debug.LogWarning("Aucune reflection probe bakée n'a été trouvée."); return; }
-        if (probes.Length > MAX_PROBES) { Debug.LogError($"Trop de probes ({probes.Length}), la limite est fixée à {MAX_PROBES}."); return; }
+        if (probes.Length == 0) { Debug.LogWarning("No baked reflection probe was found."); return; }
+        if (probes.Length > MAX_PROBES) { Debug.LogError($"Too many probes ({probes.Length}), the limit is {MAX_PROBES}."); return; }
 
         Cubemap firstCube = probes[0].bakedTexture as Cubemap ?? probes[0].customBakedTexture as Cubemap;
-        if (firstCube == null) { Debug.LogError("La première probe est invalide."); return; }
+        if (firstCube == null) { Debug.LogError("The first probe is invalid."); return; }
 
         int pcRes = firstCube.width;
         if (pcRes < 4)
@@ -153,12 +153,12 @@ public class ReflectionProbeArrayBuilder : EditorWindow
         GraphicsFormat pcFormat = firstCube.graphicsFormat;
         if (!SystemInfo.IsFormatSupported(pcFormat, FormatUsage.Sample))
         {
-            Debug.LogError($"Les cubemaps des probes sont en {pcFormat}, que le GPU de l'éditeur ne peut pas lire. " +
-                           "Passe le Build Target sur la plateforme voulue (Windows pour PC), rebake les probes, puis relance.");
+            Debug.LogError($"The probe cubemaps are in {pcFormat}, which the editor GPU cannot read. " +
+                           "Switch the Build Target to the desired platform (Windows for PC), rebake the probes, then run again.");
             ResetTempBuffers();
             return;
         }
-        // PC : BC7 (la probe est convertie en SDR RGBA32 linéaire avant compression, cf. WritePcFace)
+        // PC: BC7 (the probe is converted to linear SDR RGBA32 before compression, see WritePcFace)
         TextureFormat pcTextureFormat = TextureFormat.BC7;
         GraphicsFormat pcArrayFormat = GraphicsFormatUtility.GetGraphicsFormat(pcTextureFormat, false);
 
@@ -179,9 +179,9 @@ public class ReflectionProbeArrayBuilder : EditorWindow
             var p = probes[i];
             Cubemap cube = p.bakedTexture as Cubemap ?? p.customBakedTexture as Cubemap;
             if (cube == null) { Debug.LogError($"Probe '{p.name}' invalide."); return; }
-            if (cube.width != pcRes) { Debug.LogError($"Probe '{p.name}' résolution incompatible."); return; }
-            if (cube.mipmapCount < pcMipCount) { Debug.LogError($"Probe '{p.name}' n'a que {cube.mipmapCount} mip(s), {pcMipCount} sont nécessaires."); return; }
-            if (cube.graphicsFormat != pcFormat) { Debug.LogError($"Probe '{p.name}' format différent ({cube.graphicsFormat} au lieu de {pcFormat})."); return; }
+            if (cube.width != pcRes) { Debug.LogError($"Probe '{p.name}' has an incompatible resolution."); return; }
+            if (cube.mipmapCount < pcMipCount) { Debug.LogError($"Probe '{p.name}' has only {cube.mipmapCount} mip(s), {pcMipCount} are required."); return; }
+            if (cube.graphicsFormat != pcFormat) { Debug.LogError($"Probe '{p.name}' has a different format ({cube.graphicsFormat} instead of {pcFormat})."); return; }
         }
 
         Shader filterShader = Shader.Find("Hidden/Meenphie/ReflectionProbeHotspotFilter");
@@ -204,13 +204,13 @@ public class ReflectionProbeArrayBuilder : EditorWindow
         GraphicsFormat questFormat;
         TextureFormat questTexFormat;
 
-        // On vérifie si la plateforme ACTUELLE supporte l'ASTC (pas le BC7 !)
+        // Check whether the CURRENT platform supports ASTC (not BC7)
         if (SystemInfo.SupportsTextureFormat(TextureFormat.ASTC_6x6))
         {
             questTexFormat = TextureFormat.ASTC_6x6;
             questFormat = GraphicsFormatUtility.GetGraphicsFormat(questTexFormat, false);
 
-            // Vérification ultime de sécurité
+            // Final safety check
             if (!SystemInfo.IsFormatSupported(questFormat, FormatUsage.Sample))
             {
                 Debug.LogWarning("[ReflectionProbeBuilder] ASTC is reported as supported but cannot be sampled. Falling back to DXT5.");
@@ -222,7 +222,7 @@ public class ReflectionProbeArrayBuilder : EditorWindow
         {
             questTexFormat = TextureFormat.DXT5;
             questFormat = GraphicsFormatUtility.GetGraphicsFormat(questTexFormat, false);
-            Debug.LogWarning("[ReflectionProbeBuilder] ASTC_6x6 non supporté par l'éditeur. Le tableau Quest est généré en DXT5 pour éviter un crash.");
+            Debug.LogWarning("[ReflectionProbeBuilder] ASTC_6x6 is not supported by the editor. The Quest array is generated as DXT5 to avoid a crash.");
         }
 
         if (!SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBHalf))
@@ -232,11 +232,11 @@ public class ReflectionProbeArrayBuilder : EditorWindow
             return;
         }
 
-        // Trois Vector4 par probe :
-        //   [b+0] position de capture (xyz)
+        // Three Vector4 per probe:
+        //   [b+0] capture position (xyz)
         //   [b+1] bounds.min (xyz)          | box projection 0/1 (w)
         //   [b+2] bounds.max (xyz)          | importance (w)
-        // Les meshes bakés stockent l'index de leur probe assignée dans UV8.
+        // Baked meshes store the index of their assigned probe in UV8.
         Vector4[] dataArray = new Vector4[MAX_PROBES * 3];
         Vector4[] hdrArray = new Vector4[MAX_PROBES];
 
@@ -274,7 +274,7 @@ public class ReflectionProbeArrayBuilder : EditorWindow
         };
         AssetDatabase.CreateAsset(arrayQuest, pathQuest);
 
-        // Remplissage
+        // Fill
         for (int i = 0; i < probes.Length; i++)
         {
             ReflectionProbe probe = probes[i];
@@ -285,13 +285,13 @@ public class ReflectionProbeArrayBuilder : EditorWindow
 
             for (int face = 0; face < 6; face++)
             {
-                // PC : convert each source mip to linear SDR, compress it, then transfer the cubemap face.
+                // PC: convert each source mip to linear SDR, compress it, then transfer the cubemap face.
                 for (int mip = 0; mip < pcMipCount; mip++)
                 {
                     WritePcFace(sourceCube, face, mip, arrayPC, (i * 6) + face, pcTextureFormat);
                 }
 
-                // Quest : downsampled, un seul mip
+                // Quest: downsampled, a single mip
                 WriteDownsampledFace(sourceCube, face, pcRes, questRes, arrayQuest, (i * 6) + face, questTexFormat,
                     _hotspotFilterMaterial);
             }
@@ -301,7 +301,7 @@ public class ReflectionProbeArrayBuilder : EditorWindow
         EditorUtility.SetDirty(arrayQuest);
         AssetDatabase.SaveAssets();
 
-        // Assignation au manager
+        // Assignment to the manager
         Undo.RecordObject(mgr, "Build Reflection Probe Arrays");
         mgr.reflectionProbeArrayPC = arrayPC;
         mgr.reflectionProbeArrayQuest = arrayQuest;
@@ -312,7 +312,7 @@ public class ReflectionProbeArrayBuilder : EditorWindow
         EditorUtility.SetDirty(mgr);
         AssetDatabase.SaveAssets();
 
-        // Uploads globaux (fallback pour les shaders qui ne passent pas par LightingManager)
+        // Global uploads (fallback for shaders that do not go through LightingManager)
         Shader.SetGlobalTexture("_UdonReflectionProbeArray", arrayPC);
         Shader.SetGlobalFloat("_UdonReflectionProbeCount", probes.Length);
         Shader.SetGlobalFloat("_UdonReflectionProbeMaxMip", probeMaxMip);

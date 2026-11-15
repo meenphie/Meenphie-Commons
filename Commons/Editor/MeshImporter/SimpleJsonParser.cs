@@ -8,9 +8,7 @@ public static class SimpleJsonParser
         json = json.Replace("\r", "").Replace("\n", "");
         string[] materials = json.Split(new string[] { "}," }, System.StringSplitOptions.RemoveEmptyEntries);
         
-        // ─────────────────────────────────────────────────────────────────
-        // Ajout des clés "type", "size_x", "size_y" et "intensity" ici 👇
-        // ─────────────────────────────────────────────────────────────────
+        // Keys read from each material entry
         string[] keys = { 
             "Base Color", "Normal", "Roughness", "Metallic", "Emission", 
             "ColorHex", "EmissionHex", "MetallicValue", "RoughnessValue", 

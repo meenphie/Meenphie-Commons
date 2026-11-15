@@ -55,8 +55,6 @@ public static partial class MeshArrayBaker
             renderer != null && _rendererProbeIndices.TryGetValue(renderer, out int index) ? index : -1;
     }
 
-    // ───────────────────────── Bake ─────────────────────────
-
     public static void Bake()
     {
         if (BlockedInPlayMode("Bake")) return;
@@ -84,7 +82,7 @@ public static partial class MeshArrayBaker
             var mats = valid.SelectMany(v => v.origMats).Distinct()
                             .OrderBy(m => AssetDatabase.GetAssetPath(m)).ThenBy(m => m.name).ToList();
 
-            // 1. Unique textures per channel (DÉDUPLICATION PAR CONTENU)
+            // 1. Unique textures per channel (deduplicated by content)
             foreach (var ch in Channels)
             {
                 var uniqueTextures = new List<Texture2D>();
@@ -95,12 +93,12 @@ public static partial class MeshArrayBaker
                 {
                     var tex = GetTex(m, ch.TexProp);
                     if (tex == null) continue;
-                    if (seenTextures.Contains(tex)) continue; // Déjà vu par référence
+                    if (seenTextures.Contains(tex)) continue; // already seen by reference
 
                     var hash = tex.imageContentsHash;
                     if (hash.isValid)
                     {
-                        if (seenHashes.ContainsKey(hash)) continue; // Déjà vu par contenu
+                        if (seenHashes.ContainsKey(hash)) continue; // already seen by content
                         seenHashes[hash] = tex;
                     }
 
@@ -108,10 +106,10 @@ public static partial class MeshArrayBaker
                     uniqueTextures.Add(tex);
                 }
 
-                // Tri pour avoir un ordre déterministe
+                // Sorted to get a deterministic order
                 ch.Textures = uniqueTextures.OrderBy(t => AssetDatabase.GetAssetPath(t)).ThenBy(t => t.name).ToList();
 
-                // Reconstruction des index
+                // Rebuild the indices
                 ch.Index.Clear();
                 ch.HashIndex.Clear();
                 for (int i = 0; i < ch.Textures.Count; i++)
@@ -207,10 +205,10 @@ public static partial class MeshArrayBaker
         finally { EditorUtility.ClearProgressBar(); }
     }
 
-    // 1 = plus grosse source ; 0.9 = on réduit les 10 % de textures les plus grosses
+    // 1 = largest source; 0.9 = reduces the largest 10% of textures
     private const float ResPercentile = 0.5f;
 
-    // Taille après import (maxTextureSize déjà appliqué)
+    // Size after import (maxTextureSize already applied)
     private static int SourceRes(Texture2D t) => Mathf.Max(t.width, t.height);
 
     private static int ChooseResolution(Channel ch)
@@ -226,12 +224,12 @@ public static partial class MeshArrayBaker
     private static void ReportUpscale(Channel ch, int res)
     {
         var up = ch.Textures.Where(t => SourceRes(t) < res).ToList();
-        var big = up.Where(t => SourceRes(t) * 2 <= res).ToList();   // upscale x2 ou plus
-        float mb = (ch.Textures.Count + 1) * (long)res * res * (4f / 3f) / (1024f * 1024f); // ~1 octet/px (DXT5/BC7) + mips
+        var big = up.Where(t => SourceRes(t) * 2 <= res).ToList();   // upscale x2 or more
+        float mb = (ch.Textures.Count + 1) * (long)res * res * (4f / 3f) / (1024f * 1024f); // ~1 byte/px (DXT5/BC7) + mips
         Debug.Log($"[MeshArrays] {ch.Name}: {res}px, {ch.Textures.Count + 1} slices, ~{mb:F0} MB (PC)");
         if (up.Count > 0)
-            Debug.LogWarning($"[MeshArrays] {ch.Name}: {up.Count}/{ch.Textures.Count} slices upscalées vers {res}px" +
-                (big.Count > 0 ? $" dont {big.Count} en x2+ : " +
+            Debug.LogWarning($"[MeshArrays] {ch.Name}: {up.Count}/{ch.Textures.Count} slices upscaled to {res}px" +
+                (big.Count > 0 ? $" including {big.Count} at x2+: " +
                     string.Join(", ", big.Take(10).Select(t => $"{t.name}({SourceRes(t)})")) : ""));
     }
 
@@ -275,7 +273,7 @@ public static partial class MeshArrayBaker
         BakeUtil.SaveOrReplace(table, TablePath);
     }
 
-    // ───────────────────────── Apply / Restore / Delete ─────────────────────────
+    // Apply / Restore / Delete
 
     public static void Apply()
     {
@@ -506,7 +504,7 @@ public static partial class MeshArrayBaker
         return true;
     }
 
-    // ───────────────────────── Resolve / Scan ─────────────────────────
+    // Resolve / Scan
 
     private static IEnumerable<Renderer> FindRenderers() =>
         Object.FindObjectsOfType<Renderer>(true)
@@ -584,13 +582,8 @@ public static partial class MeshArrayBaker
         {
             if (m == null || m.shader == null) { v.reason = "null material"; return v; }
             if (!TargetShaders.Contains(m.shader.name)) { v.reason = "other shader"; return v; }
-            if (!(renderer is SkinnedMeshRenderer) &&
-                m.HasProperty("_IsDynamicMesh") && m.GetFloat("_IsDynamicMesh") > 0.5f)
-            {
-                v.reason = "dynamic mesh";
-                return v;
-            }
         }
+        
         for (int s = 0; s < sub; s++)
             if (v.origMesh.GetTopology(s) != MeshTopology.Triangles) { v.reason = "non-triangle topology"; return v; }
 
@@ -657,11 +650,11 @@ public static partial class MeshArrayBaker
                 renderer = item.renderer,
                 originalMesh = value.origMesh,
                 originalMaterials = value.origMats,
-                reflectionProbe = value.reflectionProbeIndex >= 0
+                reflectionProbe = value.reflectionProbeIndex >= 0 && value.reflectionProbeIndex < plan.Probes.Length
                     ? plan.Probes[value.reflectionProbeIndex]
                     : null,
                 reflectionProbeIndex = value.reflectionProbeIndex,
-                reflectionProbeName = value.reflectionProbeIndex >= 0
+                reflectionProbeName = value.reflectionProbeIndex >= 0 && value.reflectionProbeIndex < plan.Probes.Length
                     ? plan.Probes[value.reflectionProbeIndex].name
                     : "(no probe contains mesh surface)",
                 eligible = value.reason == null,
@@ -735,7 +728,7 @@ public static partial class MeshArrayBaker
         return used;
     }
 
-    // ───────────────────────── Status / Preview API ─────────────────────────
+    // Status / Preview API
 
     public static bool IsBaked => AssetDatabase.LoadAssetAtPath<Texture2D>(TablePath) != null;
 
@@ -780,7 +773,7 @@ public static partial class MeshArrayBaker
                    .ToArray();
     }
 
-    // ───────────────────────── Editor globals ─────────────────────────
+    // Editor globals
 
     [InitializeOnLoadMethod]
     private static void Init()
@@ -800,7 +793,7 @@ public static partial class MeshArrayBaker
                 new Vector4(1f / table.width, 1f / table.height, table.width, table.height));
     }
 
-    // ───────────────────────── Helpers ─────────────────────────
+    // Helpers
 
     private static string ActivePath(Channel ch)
     {

@@ -82,8 +82,8 @@ public static class LightingEditorScene
 
         TryFindAndRescan();
         UploadToShader();
-        // LightingManager.OnDisable vide les globals des mesh arrays à la sortie du Play ; sans reload de domaine
-        // (Enter Play Mode Options), rien ne les repose avant la prochaine ouverture de scène.
+        // LightingManager.OnDisable clears the mesh-array globals when leaving Play mode; without a domain reload
+        // (Enter Play Mode Options), nothing sets them again before the next scene open.
         MeshArrayBaker.PushGlobals();
     }
 

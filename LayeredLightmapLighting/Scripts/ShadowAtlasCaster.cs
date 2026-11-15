@@ -13,7 +13,7 @@ public class ShadowAtlasCaster : UdonSharpBehaviour
     [Header("Render Texture")]
     public RenderTexture shadowMap;
 
-    [Header("Shader de Remplacement")]
+    [Header("Replacement Shader")]
     public Shader shadowCasterShader;
 
     private int _shadowViewMatrixID;

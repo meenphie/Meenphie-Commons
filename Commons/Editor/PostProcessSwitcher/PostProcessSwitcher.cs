@@ -12,7 +12,7 @@ public class PostProcessingInitializer : IActiveBuildTargetChanged
 
     public void OnActiveBuildTargetChanged(BuildTarget previousTarget, BuildTarget newTarget)
     {
-        // On vérifie la nouvelle cible de build via l'argument 'newTarget'
+        // Check the new build target via the 'newTarget' argument
         bool isAndroid = (newTarget == BuildTarget.Android);
         UpdatePostProcessingSettings(isAndroid);
     }
@@ -28,13 +28,13 @@ public class PostProcessingInitializer : IActiveBuildTargetChanged
 
         if (toAndroid)
         {
-            // Paramètres pour Android (Désactivé)
+            // Settings for Android (disabled)
             SetPostProcessingSettings(false, "EditorOnly", postProcessLayer, postProcessVolumes);
             Debug.Log("[<color=purple>Meenphie</color>] Switch to Android: Post-processing Disabled");
         }
         else
         {
-            // Paramètres pour PC / Autres (Activé)
+            // Settings for PC / others (enabled)
             SetPostProcessingSettings(true, "Untagged", postProcessLayer, postProcessVolumes);
             Debug.Log("[<color=purple>Meenphie</color>] Switch to PC: Post-processing Enabled");
         }
@@ -44,7 +44,7 @@ public class PostProcessingInitializer : IActiveBuildTargetChanged
     {
         if (layer != null)
         {
-            layer.gameObject.tag = tag; // On change le tag du GameObject
+            layer.gameObject.tag = tag; // Change the GameObject's tag
             layer.enabled = enable;
         }
 
@@ -53,7 +53,7 @@ public class PostProcessingInitializer : IActiveBuildTargetChanged
             if (volume != null)
             {
                 volume.gameObject.tag = tag;
-                volume.enabled = enable; // Optionnel : désactive aussi le composant volume
+                volume.enabled = enable; // Optional: also disables the volume component
             }
         }
     }

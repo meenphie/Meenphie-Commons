@@ -79,7 +79,7 @@ public partial class BakeManagerWindow
     private void DrawTexturesTab()
     {
         var names = ChannelNames;
-        // On ajoute 4 boutons à la fin
+        // Add 4 buttons at the end
         var labels = new string[names.Length + 4];
         for (int i = 0; i < names.Length; i++)
         {
@@ -89,7 +89,7 @@ public partial class BakeManagerWindow
         labels[names.Length] = "Material table";
         labels[names.Length + 1] = "Lightmap Array";
         labels[names.Length + 2] = "Cookie Array";
-        labels[names.Length + 3] = "Reflection Probes"; // <-- AJOUT
+        labels[names.Length + 3] = "Reflection Probes";
 
         _channel = Mathf.Clamp(GUILayout.Toolbar(_channel, labels, GUILayout.Height(26)), 0, names.Length + 3);
         GUILayout.Space(4);
@@ -367,7 +367,7 @@ public partial class BakeManagerWindow
                 bool hover = r.Contains(e.mousePosition);
                 EditorGUI.DrawRect(r, i == _selectedProbeSlice ? CellSel : hover ? CellHot : CellBg);
 
-                // On affiche la face +X (face 0)
+                // Show the +X face (face 0)
                 int key = ThumbKey(300, i * 6);
                 if (_probeThumbs.TryGetValue(key, out var tex) && tex != null)
                     GUI.DrawTexture(texRect, tex, ScaleMode.ScaleToFit, false);
@@ -416,7 +416,7 @@ public partial class BakeManagerWindow
             int w = Mathf.Max(1, arr.width >> mip);
 
             var tmp = new Texture2D(w, w, arr.graphicsFormat, UnityEngine.Experimental.Rendering.TextureCreationFlags.None);
-            // On copie la face 0 du cubemap (i * 6 + 0)
+            // Copy face 0 of the cubemap (i * 6 + 0)
             Graphics.CopyTexture(arr, i * 6, mip, tmp, 0, 0);
 
             var rt = RenderTexture.GetTemporary(ThumbRes, ThumbRes, 0, RenderTextureFormat.ARGB32);

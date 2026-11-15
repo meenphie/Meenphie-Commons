@@ -16,10 +16,6 @@ public class MeshImporter : AssetPostprocessor
         Process(true);
     }
 
-    // ─────────────────────────────────────────────────────────────────────────
-    // Process
-    // ─────────────────────────────────────────────────────────────────────────
-
     private static void Process(bool assign)
     {
         string projectRoot = Path.GetDirectoryName(Application.dataPath);
@@ -65,22 +61,17 @@ public class MeshImporter : AssetPostprocessor
         }
 
         AssetDatabase.SaveAssets();
-        Debug.Log($"{TAG} Terminé. {count} matériaux synchronisés.");
+        Debug.Log($"{TAG} Done. {count} materials synchronized.");
     }
-
-    // ─────────────────────────────────────────────────────────────────────────
-    // Apply
-    // ─────────────────────────────────────────────────────────────────────────
 
     private static bool Apply(Material mat, Dictionary<string, string> data)
     {
-        // 1. Base Color & Alpha
         // 1. Base Color & Alpha
         string colorHex = GetValue(data, "ColorHex", "FFFFFF");
         if (ColorUtility.TryParseHtmlString("#" + colorHex, out Color c))
         {
             c.a = ParseF(GetValue(data, "DIffuseAlpha", GetValue(data, "AlphaValue", "1.0")));
-            SetColorAny(mat, c, "_DiffuseColor", "_Color");   // nouveau nom d'abord, ancien en secours
+            SetColorAny(mat, c, "_DiffuseColor", "_Color");   // new name first, old one as fallback
         }
 
         // 2. Metallic & Smoothness
@@ -109,10 +100,6 @@ public class MeshImporter : AssetPostprocessor
         return true;
     }
 
-    // ─────────────────────────────────────────────────────────────────────────
-    // Clear
-    // ─────────────────────────────────────────────────────────────────────────
-
     private static bool Clear(Material mat)
     {
         string[] texProps = { "_MainTex", "_BumpMap", "_MetallicMap", "_GlossinessMap", "_EmissionMap" };
@@ -130,9 +117,7 @@ public class MeshImporter : AssetPostprocessor
         return true;
     }
 
-    // ─────────────────────────────────────────────────────────────────────────
-    // SetTex — null la propriété si clé absente ou texture introuvable
-    // ─────────────────────────────────────────────────────────────────────────
+    // SetTex: clears the property if the key is missing or the texture is not found
 
     private static bool SetTex(Material mat, Dictionary<string, string> data,
                                 string key, string prop,
@@ -140,7 +125,7 @@ public class MeshImporter : AssetPostprocessor
     {
         if (!mat.HasProperty(prop)) return false;
 
-        // Clé absente ou vide → on null + disable keyword
+        // Key missing or empty: set to null and disable the keyword
         if (!data.TryGetValue(key, out string fileName) || string.IsNullOrEmpty(fileName))
         {
             mat.SetTexture(prop, null);
@@ -150,7 +135,7 @@ public class MeshImporter : AssetPostprocessor
 
         Texture2D tex = FindAndFixTex(fileName, isNormal);
 
-        // Texture introuvable → idem, on null
+        // Texture not found: same, set to null
         if (tex == null)
         {
             mat.SetTexture(prop, null);
@@ -163,10 +148,6 @@ public class MeshImporter : AssetPostprocessor
         if (!string.IsNullOrEmpty(keyword)) mat.EnableKeyword(keyword);
         return true;
     }
-
-    // ─────────────────────────────────────────────────────────────────────────
-    // FindAndFixTex
-    // ─────────────────────────────────────────────────────────────────────────
 
     private static Texture2D FindAndFixTex(string fileName, bool isNormal)
     {
@@ -194,9 +175,7 @@ public class MeshImporter : AssetPostprocessor
         return null;
     }
 
-    // ─────────────────────────────────────────────────────────────────────────
     // Helpers
-    // ─────────────────────────────────────────────────────────────────────────
 
     private static string GetValue(Dictionary<string, string> dict, string key, string defaultValue)
         => dict.ContainsKey(key) ? dict[key] : defaultValue;
@@ -208,43 +187,35 @@ public class MeshImporter : AssetPostprocessor
     {
         foreach (var p in props)
             if (mat.HasProperty(p)) { mat.SetColor(p, c); return; }
-        Debug.LogWarning($"{TAG} {mat.name} : aucune propriété couleur parmi {string.Join(", ", props)}");
+        Debug.LogWarning($"{TAG} {mat.name}: no color property among {string.Join(", ", props)}");
     }
-
-    // ─────────────────────────────────────────────────────────────────────────
-    // OnPostprocessModel
-    // ─────────────────────────────────────────────────────────────────────────
-
-    // ─────────────────────────────────────────────────────────────────────────
-    // OnPostprocessModel
-    // ─────────────────────────────────────────────────────────────────────────
 
     void OnPostprocessModel(GameObject g)
     {
-        // 1. Packing des UVs
+        // 1. UV packing
         foreach (MeshFilter filter in g.GetComponentsInChildren<MeshFilter>())
         {
             if (filter.sharedMesh != null) ApplyPacking(filter.sharedMesh);
         }
 
-        // 2. Traitement des lumières
+        // 2. Light processing
         string projectRoot = Path.GetDirectoryName(Application.dataPath);
         string lightsJsonPath = Path.Combine(projectRoot, "Blender", "lights_map.json");
         Dictionary<string, Dictionary<string, string>> lightsData = null;
 
-        // Charger le JSON des lumières s'il existe
+        // Load the lights JSON if it exists
         if (File.Exists(lightsJsonPath))
         {
             lightsData = SimpleJsonParser.Parse(File.ReadAllText(lightsJsonPath));
         }
 
-        // Appliquer les données aux lumières du modèle
+        // Apply the data to the model's lights
         foreach (Light light in g.GetComponentsInChildren<Light>())
         {
-            // Ton réglage d'intensité de base
+            // Base intensity adjustment
             light.intensity *= 0.1f;
 
-            // Si c'est une Area Light et qu'on a des données JSON correspondantes
+            // If it is an Area Light and matching JSON data exists
             if (light.type == LightType.Area && lightsData != null && lightsData.ContainsKey(light.name))
             {
                 var lData = lightsData[light.name];
@@ -252,11 +223,8 @@ public class MeshImporter : AssetPostprocessor
                 float sizeX = ParseF(GetValue(lData, "size_x", "1.0"));
                 float sizeY = ParseF(GetValue(lData, "size_y", "1.0"));
 
-                // Assigne la taille de l'Area Light
+                // Assign the Area Light size
                 light.areaSize = new Vector2(sizeX, sizeY);
-
-                // Optionnel : Tu pourrais aussi surcharger l'intensité ici si tu le souhaites
-                // light.intensity = ParseF(GetValue(lData, "intensity", "1.0"));
             }
         }
     }
@@ -271,11 +239,11 @@ public class MeshImporter : AssetPostprocessor
 
         if (uv0.Count == 0) return;
 
-        // S'assurer que uv1 a la même longueur que uv0
+        // Make sure uv1 has the same length as uv0
         if (uv1.Count != uv0.Count)
             uv1 = new List<Vector2>(new Vector2[uv0.Count]);
 
-        // Pack uv0 (xy) + uv1 (zw) dans un seul canal Vector4
+        // Pack uv0 (xy) + uv1 (zw) into a single Vector4 channel
         var packed = uv0.Zip(uv1, (a, b) => new Vector4(a.x, a.y, b.x, b.y)).ToList();
 
         mesh.SetUVs(0, packed);

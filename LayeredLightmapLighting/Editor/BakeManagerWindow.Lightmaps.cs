@@ -8,7 +8,7 @@ public partial class BakeManagerWindow
     private int _selectedLightmapSlice = -1;
     private int _selectedCookieSlice = -1;
 
-    // ── VUE DES LIGHTMAPS ──────────────────────────────────────────────────────
+    // Lightmaps view
     private void DrawLightmapArray()
     {
         var mgr = Object.FindObjectOfType<LightingManager>();
@@ -52,11 +52,11 @@ public partial class BakeManagerWindow
                 else
                     EditorGUI.DrawRect(texRect, new Color(0, 0, 0, 0.25f));
 
-                // On détermine si c'est un masque ou une lightmap
+                // Determine whether it is a mask or a lightmap
                 bool isMask = i < mgr.lightmapGroupCount;
                 string type = isMask ? "Mask" : "Lightmap";
                 
-                // On essaie de retrouver le nom de la lumière associée
+                // Try to find the name of the associated light
                 string lightName = "Unknown";
                 if (!isMask && mgr.childLightLayerSlices != null)
                 {
@@ -99,12 +99,12 @@ public partial class BakeManagerWindow
             if (_lightmapThumbs.TryGetValue(key, out var t) && t != null) continue;
             if (budget-- <= 0) { Repaint(); return; }
             
-            // BC6H / ASTC_HDR sont linéaires, on force srgb = false
+            // BC6H / ASTC_HDR are linear, so srgb is forced to false
             _lightmapThumbs[key] = BuildArrayPreview(arr, i, ThumbRes, false);
         }
     }
 
-    // ── VUE DES COOKIES ────────────────────────────────────────────────────────
+    // Cookies view
     private void DrawCookieArray()
     {
         var mgr = Object.FindObjectOfType<LightingManager>();
@@ -146,7 +146,7 @@ public partial class BakeManagerWindow
                 else
                     EditorGUI.DrawRect(texRect, new Color(0, 0, 0, 0.25f));
 
-                // On cherche la lumière qui utilise ce cookie
+                // Find the light that uses this cookie
                 string lightName = "Unknown";
                 if (mgr.childLightCookieSlice != null)
                 {
@@ -181,12 +181,12 @@ public partial class BakeManagerWindow
             if (_lightmapThumbs.TryGetValue(key, out var t) && t != null) continue;
             if (budget-- <= 0) { Repaint(); return; }
             
-            // RFloat = niveaux de gris, linéaire
+            // RFloat = grayscale, linear
             _lightmapThumbs[key] = BuildArrayPreview(arr, i, ThumbRes, false);
         }
     }
 
-    // ── UTILITAIRE DE PREVIEW ──────────────────────────────────────────────────
+    // Preview helper
     private static Texture2D BuildArrayPreview(Texture2DArray arr, int slice, int size, bool srgb)
     {
         int mip = Mathf.Clamp(Mathf.FloorToInt(Mathf.Log(Mathf.Max(1f, arr.width / (float)size), 2f)), 0, Mathf.Max(0, arr.mipmapCount - 1));
