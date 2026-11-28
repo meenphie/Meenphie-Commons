@@ -35,6 +35,8 @@ public static class LightingEditorScene
 
     private static double _lastSceneGuiTime = double.NegativeInfinity;
     private const double SCENE_VISIBLE_TIMEOUT = 0.5;
+    private static Vector3 _lastPreviewCamPos = new Vector3(float.MaxValue, 0, 0);
+    private static Quaternion _lastPreviewCamRot = Quaternion.identity;
 
     private static bool _lastKnownAlwaysRefresh = true;
     private static bool _alwaysRefreshKnown = false;
@@ -102,8 +104,41 @@ public static class LightingEditorScene
         _lastSceneGuiTime = EditorApplication.timeSinceStartup;
         if (!_previewEnabled || Application.isPlaying) return;
 
-        if (_worldRoot == null) TryFindAndRescan();
-        UploadToShader();
+        if (_worldRoot == null)
+        {
+            TryFindAndRescan();
+            if (_worldRoot == null) return;
+        }
+
+        LightingManager mgr = _worldRoot.GetComponent<LightingManager>();
+        if (mgr == null || !mgr.isActiveAndEnabled)
+        {
+            UploadToShader();
+            return;
+        }
+
+        // Détection du mouvement de la caméra de la scene view
+        bool cameraMoved = false;
+        if (sv != null && sv.camera != null)
+        {
+            Vector3 pos = sv.camera.transform.position;
+            Quaternion rot = sv.camera.transform.rotation;
+            float posDeltaSq = (pos - _lastPreviewCamPos).sqrMagnitude;
+            bool rotDelta = Quaternion.Dot(rot, _lastPreviewCamRot) < 0.9999f; // ~0.8°
+            if (posDeltaSq > 0.0001f || rotDelta)   // 1 cm ou ~0.8°
+            {
+                _lastPreviewCamPos = pos;
+                _lastPreviewCamRot = rot;
+                cameraMoved = true;
+            }
+        }
+
+        // Re-tri uniquement quand la caméra bouge (ou premier passage).
+        // Évite de spammer SortNearest à chaque repaint inutile.
+        if (cameraMoved || _lastFinalCount < 0)
+            Tick(0f, mgr);
+        else
+            UploadToShader();
     }
 
     private static readonly string[] _alwaysRefreshFieldNames =
@@ -499,8 +534,7 @@ public static class LightingEditorScene
         int bakedCount = 0, realtimeCount = 0;
         float maxDistSq = _rangeScale * _rangeScale;
 
-        float cosHalfFovGeneral = Mathf.Cos(mgr.fovCullAngle * 0.5f * Mathf.Deg2Rad);
-        float cosHalfFovSpecular = Mathf.Cos(mgr.specularFovCullAngle * 0.5f * Mathf.Deg2Rad);
+        float cosHalfFov = Mathf.Cos(mgr.fovCullAngle * 0.5f * Mathf.Deg2Rad);
         float minDistSqForCone = mgr.coneCullMinDistance * mgr.coneCullMinDistance;
 
         float vx = viewerPos.x, vy = viewerPos.y, vz = viewerPos.z;
@@ -528,7 +562,7 @@ public static class LightingEditorScene
             {
                 float dist = Mathf.Sqrt(distSq);
                 float cosAngle = (dx * fx + dy * fy + dz * fz) / dist;
-                if (cosAngle < (canDiffuse ? cosHalfFovGeneral : cosHalfFovSpecular)) continue;
+                if (cosAngle < cosHalfFov) continue;
             }
 
             bool isRealtime = _previewLayerArray == null ||
@@ -616,8 +650,7 @@ public static class LightingEditorScene
             int groupMask = (_groupMasks != null && li < _groupMasks.Length) ? _groupMasks[li] : ~0;
             int cookieSlice = (_cookieSlices != null && li < _cookieSlices.Length) ? _cookieSlices[li] : -1;
 
-            bool castsShadow = l.shadows != LightShadows.None;
-            int shadowSlot = (mgr != null && castsShadow && li == mgr.activeShadowChildIndex) ? 0 : -1;
+            int shadowSlot = -1;   // no shadow atlas in edit mode
 
             _shaderBuffer[baseIdx + 0] = new Vector4(pos.x, pos.y, pos.z, intensity);
             _shaderBuffer[baseIdx + 1] = new Vector4(rawColor.x, rawColor.y, rawColor.z, intensity);
@@ -626,7 +659,9 @@ public static class LightingEditorScene
             _shaderBuffer[baseIdx + 4] = new Vector4(up.x, up.y, up.z, halfY);
             _shaderBuffer[baseIdx + 5] = new Vector4(bakedCol.x, bakedCol.y, bakedCol.z, realtimeFlag);
             _shaderBuffer[baseIdx + 6] = new Vector4(layerSlice, diffuseOn ? 1f : 0f, specularOn ? 1f : 0f, groupMask);
-            _shaderBuffer[baseIdx + 7] = new Vector4((float)cookieSlice, (float)shadowSlot, (float)lightTypeInt, cosInner);
+            _shaderBuffer[baseIdx + 7] = new Vector4((float)cookieSlice, (float)shadowSlot,
+                (float)(lightTypeInt + 4 * Mathf.RoundToInt(l.range * 16f)),   // type + 4 * round(range * 16), see LayeredLightmapLighting.cginc
+                cosInner);
         }
 
         int clearUpTo = Mathf.Max(finalCount, _lastUploadedSlotCount);

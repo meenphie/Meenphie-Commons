@@ -22,6 +22,13 @@ public static class LightmapArrayBuilder
     private const string OUTPUT_NAME_PC = "LightmapLayerArray_PC";
     private const string OUTPUT_NAME_QUEST = "LightmapLayerArray_Quest";
 
+    private static readonly int CHROMA_RADIUS = 2;
+    private static readonly float CHROMA_STRENGTH = 1f;
+    private const int NEUTRAL_RADIUS = 6;      // zone d'estimation de la saturation
+    private const float NEUTRAL_SAT_LO = 0.015f;  // en dessous : gris pur
+    private const float NEUTRAL_SAT_HI = 0.12f;  // au dessus : couleur conservée
+    private static readonly bool FORCE_GRAY = true;
+
     private const TextureFormat ARRAY_FORMAT = TextureFormat.BC6H;
     private const bool LINEAR = true;
     private static readonly bool MIPMAPS = true;
@@ -54,6 +61,97 @@ public static class LightmapArrayBuilder
     {
         public Texture2D Texture;
         public bool IsValid => Texture != null;
+    }
+
+    private static void SmoothChroma(Texture2D t)
+    {
+        if (CHROMA_RADIUS <= 0 || CHROMA_STRENGTH <= 0f) return;
+        int w = t.width, h = t.height, n = w * h;
+        Color[] px = t.GetPixels(0);
+
+        var r = new float[n]; var g = new float[n]; var b = new float[n]; var y = new float[n];
+
+        double sr = 0, sg = 0, sb = 0, sy = 0;
+        for (int i = 0; i < n; i++)
+        {
+            Color c = px[i];
+            r[i] = c.r; g[i] = c.g; b[i] = c.b;
+            y[i] = c.r * 0.299f + c.g * 0.587f + c.b * 0.114f;
+            sr += c.r; sg += c.g; sb += c.b; sy += y[i];
+        }
+
+        if (FORCE_GRAY)
+        {
+            // teinte moyenne de la tranche, normalisée pour que sa luma vaille 1
+            float tr = sy > 1e-9 ? (float)(sr / sy) : 1f;
+            float tg = sy > 1e-9 ? (float)(sg / sy) : 1f;
+            float tb = sy > 1e-9 ? (float)(sb / sy) : 1f;
+            for (int i = 0; i < n; i++)
+                px[i] = new Color(y[i] * tr, y[i] * tg, y[i] * tb, px[i].a);
+
+            t.SetPixels(px, 0);
+            t.Apply(true);
+            return;
+        }
+
+        float[] br = BoxBlur(r, w, h, CHROMA_RADIUS);
+        float[] bg = BoxBlur(g, w, h, CHROMA_RADIUS);
+        float[] bb = BoxBlur(b, w, h, CHROMA_RADIUS);
+        float[] by = BoxBlur(y, w, h, CHROMA_RADIUS);
+        float[] wr = BoxBlur(r, w, h, NEUTRAL_RADIUS);
+        float[] wg = BoxBlur(g, w, h, NEUTRAL_RADIUS);
+        float[] wb = BoxBlur(b, w, h, NEUTRAL_RADIUS);
+
+        for (int i = 0; i < n; i++)
+        {
+            if (y[i] <= 1e-6f || by[i] <= 1e-6f) continue;
+            float k = y[i] / by[i];
+            Color c = px[i];
+            Color s = new Color(br[i] * k, bg[i] * k, bb[i] * k, c.a);
+
+            // saturation locale (large) : faible = teinte parasite, pas de la vraie couleur
+            float mx = Mathf.Max(wr[i], Mathf.Max(wg[i], wb[i]));
+            float mn = Mathf.Min(wr[i], Mathf.Min(wg[i], wb[i]));
+            float sat = mx > 1e-6f ? (mx - mn) / mx : 0f;
+            float tt = Mathf.Clamp01(Mathf.InverseLerp(NEUTRAL_SAT_LO, NEUTRAL_SAT_HI, sat));
+            float neutral = 1f - tt * tt * (3f - 2f * tt);
+            s = Color.Lerp(s, new Color(y[i], y[i], y[i], c.a), neutral);
+
+            px[i] = Color.Lerp(c, s, CHROMA_STRENGTH);
+        }
+
+        t.SetPixels(px, 0);
+        t.Apply(true);   // régénère les mips depuis le mip 0 lissé (texture encore non compressée)
+    }
+
+    private static float[] BoxBlur(float[] src, int w, int h, int rad)
+    {
+        var tmp = new float[src.Length];
+        var dst = new float[src.Length];
+        double inv = 1.0 / (2 * rad + 1);
+
+        for (int yy = 0; yy < h; yy++)
+        {
+            int row = yy * w;
+            double acc = 0;
+            for (int k = -rad; k <= rad; k++) acc += src[row + Mathf.Clamp(k, 0, w - 1)];
+            for (int x = 0; x < w; x++)
+            {
+                tmp[row + x] = (float)(acc * inv);
+                acc += src[row + Mathf.Min(x + rad + 1, w - 1)] - src[row + Mathf.Max(x - rad, 0)];
+            }
+        }
+        for (int x = 0; x < w; x++)
+        {
+            double acc = 0;
+            for (int k = -rad; k <= rad; k++) acc += tmp[Mathf.Clamp(k, 0, h - 1) * w + x];
+            for (int yy = 0; yy < h; yy++)
+            {
+                dst[yy * w + x] = (float)(acc * inv);
+                acc += tmp[Mathf.Min(yy + rad + 1, h - 1) * w + x] - tmp[Mathf.Max(yy - rad, 0) * w + x];
+            }
+        }
+        return dst;
     }
 
     private static Texture2D ResizeTexture(Texture2D source, int newWidth, int newHeight)
@@ -250,7 +348,10 @@ public static class LightmapArrayBuilder
         RenderTexture.active = null;
 
         if (isCompressed)
+        {
+            SmoothChroma(t2d);
             EditorUtility.CompressTexture(t2d, targetFormat, QUALITY);
+        }
         t2d.Apply(false);
 
         int numLevels = MIPMAPS
@@ -559,10 +660,21 @@ public static class LightmapArrayBuilder
             }
             builtArrayPC.name = OUTPUT_NAME_PC;
 
-            // Build Quest array (half resolution)
-            int questSizeX = Mathf.Max(1, sizeX / 2);
-            int questSizeY = Mathf.Max(1, sizeY / 2);
-            EditorUtility.DisplayProgressBar("Layered Lighting", "Building Quest texture array (half res)…", 0.85f);
+            // Build Quest array
+            // Quest resolution follows the Android importer max size (no hard-coded /2).
+            // Textures are imported for the ACTIVE build target: under Standalone they carry the PC size, so we
+            // cap to the Android max; under Android they are already Android-sized (cap is then a no-op) and the
+            // PC array above can only be as good as that.
+            int androidMax = ImporterFormat.MaxSize(dimRef, ImporterFormat.Quest, Mathf.Max(sizeX, sizeY));
+            float questScale = Mathf.Min(1f, (float)androidMax / Mathf.Max(sizeX, sizeY));
+            int questSizeX = Mathf.Max(1, Mathf.RoundToInt(sizeX * questScale));
+            int questSizeY = Mathf.Max(1, Mathf.RoundToInt(sizeY * questScale));
+#if UNITY_ANDROID
+            Debug.LogWarning("[Layered Lighting] Build target is Android: the PC lightmap array was built from Android-sized textures. " +
+                             "Switch to Windows and rebuild to get a full-resolution PC array.");
+#endif
+            report.AppendLine("  [size] PC " + sizeX + "x" + sizeY + " | Quest " + questSizeX + "x" + questSizeY + " (Android importer max " + androidMax + ")");
+            EditorUtility.DisplayProgressBar("Layered Lighting", "Building Quest texture array (" + questSizeX + "x" + questSizeY + ")…", 0.85f);
 
             var questTextures = new List<Texture2D>();
             foreach (var tex in finalTextureListPC)
@@ -798,62 +910,67 @@ public static class LightmapArrayBuilder
         EnsureBlitMat();
         if (_blitCopyMat == null) return null;
 
-        TextureFormat currentFormat = TextureFormat.RGBAHalf;
-        bool supported = false;
         var sources = formatSources ?? textures;
 
         if (isQuest)
         {
-            // Desired format read from the importer (Android), then fallback ASTC HDR 6x6 -> ASTC 6x6 -> RGBAHalf
+            // Desired format read from the importer (Android), then ASTC HDR 6x6, then RGBAHalf as a last resort.
+            // No check against the editor GPU: a Windows editor cannot sample ASTC, but it does not have to.
+            // Slices are encoded on the CPU (EditorUtility.CompressTexture) and written to the array with
+            // SetPixelData, so the editor GPU is never involved. (An LDR ASTC fallback is deliberately not tried:
+            // it would clip the HDR lightmaps.)
             TextureFormat wanted = ImporterFormat.Resolve("Lightmaps", sources, ImporterFormat.Quest,
                 TextureFormat.ASTC_HDR_6x6, ImporterFormat.IsAstcHdr);
             var candidates = new List<TextureFormat> { wanted };
             if (wanted != TextureFormat.ASTC_HDR_6x6) candidates.Add(TextureFormat.ASTC_HDR_6x6);
-            candidates.Add(TextureFormat.ASTC_6x6);
 
             foreach (var c in candidates)
             {
-                if (SystemInfo.SupportsTextureFormat(c) &&
-                    SystemInfo.IsFormatSupported(GraphicsFormatUtility.GetGraphicsFormat(c, true), FormatUsage.Sample))
+                try
                 {
-                    currentFormat = c;
-                    supported = true;
-                    break;
+                    Texture2DArray arr = BuildArrayWithFormat(textures, sizeX, sizeY, c, true);
+                    report.AppendLine("  [format] Quest: " + c + " (CPU encoded)");
+                    return arr;
+                }
+                catch (Exception e)
+                {
+                    Debug.LogWarning("[Layered Lighting] Quest array in " + c + " failed (" + e.Message + "), trying the next format.");
                 }
             }
 
-            if (supported)
-            {
-                report.AppendLine("  [format] Quest: " + currentFormat + " (supported)");
-            }
-            else
-            {
-                currentFormat = TextureFormat.RGBAHalf;
-                report.AppendLine("  [format] Quest: RGBAHalf (ASTC fallback)");
-                Debug.LogWarning("[Layered Lighting] The editor cannot read ASTC. The Quest array is generated as RGBAHalf to avoid a crash.");
-            }
+            report.AppendLine("  [format] Quest: RGBAHalf (ASTC fallback)");
+            Debug.LogWarning("[Layered Lighting] ASTC encoding failed for the Quest array. It is generated as RGBAHalf (uncompressed, very heavy).");
+            return BuildArrayWithFormat(textures, sizeX, sizeY, TextureFormat.RGBAHalf, true);
+        }
+
+        // PC: format read from the importer (Standalone), BC6H by default
+        TextureFormat currentFormat;
+        TextureFormat wantedPc = ImporterFormat.Resolve("Lightmaps", sources, ImporterFormat.PC,
+            TextureFormat.BC6H, ImporterFormat.IsPcHdr);
+
+        if (SystemInfo.SupportsTextureFormat(wantedPc) &&
+            SystemInfo.IsFormatSupported(GraphicsFormatUtility.GetGraphicsFormat(wantedPc, true), FormatUsage.Sample))
+        {
+            currentFormat = wantedPc;
+            report.AppendLine("  [format] PC: " + wantedPc + " (supported)");
         }
         else
         {
-            // PC: format read from the importer (Standalone), BC6H by default
-            TextureFormat wanted = ImporterFormat.Resolve("Lightmaps", sources, ImporterFormat.PC,
-                TextureFormat.BC6H, ImporterFormat.IsPcHdr);
-
-            if (SystemInfo.SupportsTextureFormat(wanted) &&
-                SystemInfo.IsFormatSupported(GraphicsFormatUtility.GetGraphicsFormat(wanted, true), FormatUsage.Sample))
-            {
-                currentFormat = wanted;
-                report.AppendLine("  [format] PC: " + wanted + " (supported)");
-            }
-            else
-            {
-                currentFormat = TextureFormat.RGBAHalf;
-                report.AppendLine("  [format] PC: RGBAHalf (" + wanted + " fallback)");
-                Debug.LogWarning("[Layered Lighting] The editor cannot read " + wanted + ". The PC array is generated as RGBAHalf to avoid a crash.");
-            }
+            currentFormat = TextureFormat.RGBAHalf;
+            report.AppendLine("  [format] PC: RGBAHalf (" + wantedPc + " fallback)");
+            Debug.LogWarning("[Layered Lighting] The editor cannot read " + wantedPc + ". The PC array is generated as RGBAHalf to avoid a crash.");
         }
 
+        return BuildArrayWithFormat(textures, sizeX, sizeY, currentFormat, false);
+    }
+
+    // cpuUpload: compressed slices are written with SetPixelData and the array is not uploaded to the GPU
+    // (Quest/ASTC built from a desktop editor). Otherwise: Graphics.CopyTexture + Apply, as before.
+    private static Texture2DArray BuildArrayWithFormat(List<Texture2D> textures, int sizeX, int sizeY,
+        TextureFormat currentFormat, bool cpuUpload)
+    {
         bool isCompressed = !UncompressedFormats.Contains(currentFormat);
+        bool cpuCompressed = cpuUpload && isCompressed;
 
         var textureArray = new Texture2DArray(sizeX, sizeY, textures.Count,
             currentFormat, MIPMAPS, LINEAR)
@@ -862,62 +979,79 @@ public static class LightmapArrayBuilder
             filterMode = FILTER,
             anisoLevel = ANISO
         };
-        textureArray.Apply(false);
+        if (!cpuCompressed) textureArray.Apply(false);
 
         RenderTexture cache = RenderTexture.active;
         var rt = new RenderTexture(sizeX, sizeY, 0, RenderTextureFormat.ARGBFloat,
             LINEAR ? RenderTextureReadWrite.Linear : RenderTextureReadWrite.sRGB);
         rt.Create();
 
-        for (int i = 0; i < textures.Count; i++)
+        try
         {
-            float p = Mathf.Lerp(0.52f, 0.96f, (float)i / Mathf.Max(textures.Count - 1, 1));
-            EditorUtility.DisplayProgressBar("Layered Lighting",
-                "Building array… slice " + (i + 1) + " / " + textures.Count, p);
+            for (int i = 0; i < textures.Count; i++)
+            {
+                float p = Mathf.Lerp(0.52f, 0.96f, (float)i / Mathf.Max(textures.Count - 1, 1));
+                EditorUtility.DisplayProgressBar("Layered Lighting",
+                    "Building array… slice " + (i + 1) + " / " + textures.Count, p);
 
-            Texture2D src = textures[i];
-            if (src == null)
-                src = CreateBlackPlaceholder(sizeX, sizeY);
+                Texture2D src = textures[i];
+                if (src == null)
+                    src = CreateBlackPlaceholder(sizeX, sizeY);
 
-            if (src.width != sizeX || src.height != sizeY)
-                report.AppendLine("  (note) " + src.name + " resized to " + sizeX + "x" + sizeY);
+                RenderTexture.active = rt;
+                bool cachedSrgb = GL.sRGBWrite;
+                GL.sRGBWrite = !LINEAR;
+                _blitCopyMat.SetFloat("_ColorConversion", LINEAR ? 0 : 1);
+                Graphics.Blit(src, rt, _blitCopyMat);
+                GL.sRGBWrite = cachedSrgb;
 
-            RenderTexture.active = rt;
-            bool cachedSrgb = GL.sRGBWrite;
-            GL.sRGBWrite = !LINEAR;
-            _blitCopyMat.SetFloat("_ColorConversion", LINEAR ? 0 : 1);
-            Graphics.Blit(src, rt, _blitCopyMat);
-            GL.sRGBWrite = cachedSrgb;
+                TextureFormat readFmt = isCompressed ? TextureFormat.RGBAFloat : currentFormat;
+                var t2d = new Texture2D(sizeX, sizeY, readFmt, MIPMAPS, LINEAR);
+                t2d.ReadPixels(new Rect(0, 0, sizeX, sizeY), 0, 0, MIPMAPS);
+                RenderTexture.active = null;
 
-            TextureFormat readFmt = isCompressed ? TextureFormat.RGBAFloat : currentFormat;
-            var t2d = new Texture2D(sizeX, sizeY, readFmt, MIPMAPS, LINEAR);
-            t2d.ReadPixels(new Rect(0, 0, sizeX, sizeY), 0, 0, MIPMAPS);
-            RenderTexture.active = null;
+                if (isCompressed)
+                {
+                    SmoothChroma(t2d);
+                    EditorUtility.CompressTexture(t2d, currentFormat, QUALITY);
+                }
+                if (!cpuCompressed) t2d.Apply(false);
 
-            if (isCompressed)
-                EditorUtility.CompressTexture(t2d, currentFormat, QUALITY);
-            t2d.Apply(false);
+                int numLevels = MIPMAPS
+                    ? 1 + (int)Mathf.Floor(Mathf.Log(Mathf.Max(sizeX, sizeY), 2))
+                    : 1;
+                for (int mip = 0; mip < numLevels; mip++)
+                    CopyToArray(t2d, textureArray, i, mip, isCompressed, cpuCompressed);
 
-            int numLevels = MIPMAPS
-                ? 1 + (int)Mathf.Floor(Mathf.Log(Mathf.Max(sizeX, sizeY), 2))
-                : 1;
-            for (int mip = 0; mip < numLevels; mip++)
-                CopyToArray(t2d, textureArray, i, mip, isCompressed);
-
-            UnityEngine.Object.DestroyImmediate(t2d);
+                UnityEngine.Object.DestroyImmediate(t2d);
+            }
+        }
+        catch
+        {
+            UnityEngine.Object.DestroyImmediate(textureArray);
+            throw;
+        }
+        finally
+        {
+            rt.Release();
+            UnityEngine.Object.DestroyImmediate(rt);
+            RenderTexture.active = cache;
         }
 
-        rt.Release();
-        UnityEngine.Object.DestroyImmediate(rt);
-        RenderTexture.active = cache;
-        textureArray.Apply(false, false);
+        if (!cpuCompressed) textureArray.Apply(false, false);
         return textureArray;
     }
 
     private static void CopyToArray(Texture2D from, Texture2DArray to,
-        int arrayIndex, int mipLevel, bool compressed)
+        int arrayIndex, int mipLevel, bool compressed, bool cpuUpload = false)
     {
-        if (compressed)
+        if (compressed && cpuUpload)
+        {
+            // CPU-only: raw compressed bytes of this mip -> same mip of the array slice
+            var data = from.GetPixelData<byte>(mipLevel);
+            to.SetPixelData(data, mipLevel, arrayIndex);
+        }
+        else if (compressed)
             Graphics.CopyTexture(from, 0, mipLevel, to, arrayIndex, mipLevel);
         else
             to.SetPixels(from.GetPixels(mipLevel), arrayIndex, mipLevel);

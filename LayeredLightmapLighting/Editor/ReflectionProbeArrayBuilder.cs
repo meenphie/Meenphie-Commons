@@ -200,29 +200,34 @@ public class ReflectionProbeArrayBuilder : EditorWindow
         _hotspotFilterMaterial.SetFloat("_HotspotFeather", BrightPixelFeather);
         _hotspotFilterMaterial.SetFloat("_HotspotReplacement", BrightPixelReplacement);
 
-        int questRes = Mathf.Max(4, pcRes / 2);
+        // Quest resolution follows the Android importer max size of the probe cubemap (fallback: PC / 2).
+        int questRes = Mathf.Max(4, Mathf.Min(pcRes, ImporterFormat.MaxSize(firstCube, ImporterFormat.Quest, pcRes / 2)));
+
+        // Quest mip chain: same convolved levels as PC (Unity's roughness mips), one source mip -> one Quest mip,
+        // at questRes >> mip. Stops at 4x4 so every level stays compressible (the shader clamps to the last level).
+        int questMipCount = pcMipCount;
+        while (questMipCount > 1 && Mathf.Max(1, questRes >> (questMipCount - 1)) < 4)
+            questMipCount--;
         GraphicsFormat questFormat;
         TextureFormat questTexFormat;
 
-        // Check whether the CURRENT platform supports ASTC (not BC7)
-        if (SystemInfo.SupportsTextureFormat(TextureFormat.ASTC_6x6))
+        // ── FIX ── Le choix du format Quest se fait selon la CIBLE de build, pas selon le GPU éditeur.
+        // EditorUtility.CompressTexture est CPU-side : il produit de l'ASTC valide depuis un éditeur
+        // Windows même si le GPU desktop ne sait pas sampler ce format. L'array Quest sera samplé
+        // sur l'Adreno du casque au runtime.
+        bool targetIsQuest = EditorUserBuildSettings.activeBuildTarget == BuildTarget.Android;
+        if (targetIsQuest)
         {
             questTexFormat = TextureFormat.ASTC_6x6;
             questFormat = GraphicsFormatUtility.GetGraphicsFormat(questTexFormat, false);
-
-            // Final safety check
-            if (!SystemInfo.IsFormatSupported(questFormat, FormatUsage.Sample))
-            {
-                Debug.LogWarning("[ReflectionProbeBuilder] ASTC is reported as supported but cannot be sampled. Falling back to DXT5.");
-                questTexFormat = TextureFormat.DXT5;
-                questFormat = GraphicsFormatUtility.GetGraphicsFormat(questTexFormat, false);
-            }
         }
         else
         {
             questTexFormat = TextureFormat.DXT5;
             questFormat = GraphicsFormatUtility.GetGraphicsFormat(questTexFormat, false);
-            Debug.LogWarning("[ReflectionProbeBuilder] ASTC_6x6 is not supported by the editor. The Quest array is generated as DXT5 to avoid a crash.");
+            Debug.LogWarning("[ReflectionProbeBuilder] Cible active non-Android : array Quest généré en DXT5 " +
+                             "(≈2.25× plus lourd qu'ASTC 6x6). Basculez temporairement la Build Target sur Android " +
+                             "puis relancez pour obtenir de l'ASTC.");
         }
 
         if (!SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBHalf))
@@ -266,7 +271,7 @@ public class ReflectionProbeArrayBuilder : EditorWindow
         };
         AssetDatabase.CreateAsset(arrayPC, pathPC);
 
-        Texture2DArray arrayQuest = new Texture2DArray(questRes, questRes, probes.Length * 6, questFormat, TextureCreationFlags.None, 1)
+        Texture2DArray arrayQuest = new Texture2DArray(questRes, questRes, probes.Length * 6, questFormat, TextureCreationFlags.MipChain, questMipCount)
         {
             wrapMode = TextureWrapMode.Clamp,
             filterMode = FilterMode.Trilinear,
@@ -291,9 +296,12 @@ public class ReflectionProbeArrayBuilder : EditorWindow
                     WritePcFace(sourceCube, face, mip, arrayPC, (i * 6) + face, pcTextureFormat);
                 }
 
-                // Quest: downsampled, a single mip
-                WriteDownsampledFace(sourceCube, face, pcRes, questRes, arrayQuest, (i * 6) + face, questTexFormat,
-                    _hotspotFilterMaterial);
+                // Quest: each source mip is resized to questRes >> mip (keeps Unity's roughness convolution)
+                for (int mip = 0; mip < questMipCount; mip++)
+                {
+                    WriteDownsampledFace(sourceCube, face, mip, Mathf.Max(1, pcRes >> mip), Mathf.Max(1, questRes >> mip),
+                        arrayQuest, (i * 6) + face, questTexFormat, _hotspotFilterMaterial);
+                }
             }
         }
 
@@ -319,7 +327,8 @@ public class ReflectionProbeArrayBuilder : EditorWindow
         Shader.SetGlobalVectorArray("_UdonReflectionProbeData", dataArray);
         Shader.SetGlobalVectorArray("_UdonReflectionProbeHDR", hdrArray);
 
-        Debug.Log($"[ReflectionProbeBuilder] Success – PC {pcRes}px, Quest {questRes}px, {probes.Length} probes dans {OUTPUT_FOLDER}.");
+        Debug.Log($"[ReflectionProbeBuilder] Success – PC {pcRes}px ({pcMipCount} mips), Quest {questRes}px ({questMipCount} mips), " +
+                  $"Quest format: {questTexFormat}, {probes.Length} probes dans {OUTPUT_FOLDER}.");
         ResetTempBuffers();
         ReflectionProbeAssignmentPreview.Refresh();
     }
@@ -375,13 +384,13 @@ public class ReflectionProbeArrayBuilder : EditorWindow
         _tempSrcFace.wrapMode = TextureWrapMode.Clamp;
     }
 
-    private static void WriteDownsampledFace(Cubemap source, int face, int srcRes, int destRes,
+    private static void WriteDownsampledFace(Cubemap source, int face, int mip, int srcRes, int destRes,
         Texture2DArray destination, int dstElement, TextureFormat questTexFormat,
         Material filterMaterial)
     {
         EnsureSourceFace(source, srcRes);
 
-        Graphics.CopyTexture(source, face, 0, _tempSrcFace, 0, 0);
+        Graphics.CopyTexture(source, face, mip, _tempSrcFace, 0, 0);
 
         RenderTexture destRT = RenderTexture.GetTemporary(destRes, destRes, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
         RenderTexture previousActive = RenderTexture.active;
@@ -411,7 +420,7 @@ public class ReflectionProbeArrayBuilder : EditorWindow
         Graphics.CopyTexture(_tempTex, _tempQuestCompressedFace);
         EditorUtility.CompressTexture(_tempQuestCompressedFace, questTexFormat, TextureCompressionQuality.Best);
         _tempQuestCompressedFace.Apply(false);
-        Graphics.CopyTexture(_tempQuestCompressedFace, 0, 0, destination, dstElement, 0);
+        Graphics.CopyTexture(_tempQuestCompressedFace, 0, 0, destination, dstElement, mip);
         Object.DestroyImmediate(_tempQuestCompressedFace);
         _tempQuestCompressedFace = null;
     }

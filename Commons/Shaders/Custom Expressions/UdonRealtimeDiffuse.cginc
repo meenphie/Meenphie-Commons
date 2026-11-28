@@ -105,8 +105,8 @@ float3 UdonRealtimeDiffuse(float3 WorldPos, float3 WorldNormal)
         float3 L_vector = lightPos - WorldPos;
         float  distSq   = dot(L_vector, L_vector);
 
-        float4 rangesAndType      = _UdonLightData[baseIdx + 7];
-        int    lightType          = (int)round(rangesAndType.z);
+        float4 cookieShadowTypeRange = _UdonLightData[baseIdx + 7];
+        int    lightType          = ((int)round(cookieShadowTypeRange.z)) & 3; // z = type + 4 * round(range * 16), see LayeredLightmapLighting.cginc
 
         // Per-type range culling: a focused spot beam stays bright farther
         // away than unfocused point/area emission (see constants above).
@@ -121,7 +121,7 @@ float3 UdonRealtimeDiffuse(float3 WorldPos, float3 WorldNormal)
 
         float4 forwardAndCosOuter = _UdonLightData[baseIdx + 2];
 
-        float spotMask = _UdonRTSpotMask(L_norm, forwardAndCosOuter.xyz, forwardAndCosOuter.w, rangesAndType.w);
+        float spotMask = _UdonRTSpotMask(L_norm, forwardAndCosOuter.xyz, forwardAndCosOuter.w, cookieShadowTypeRange.w);
         float areaMask = _UdonRTAreaMask(L_norm, forwardAndCosOuter.xyz);
         float dirMask  = (lightType == 0) ? 1.0 : ((lightType == 1) ? spotMask : areaMask);
 
@@ -130,7 +130,7 @@ float3 UdonRealtimeDiffuse(float3 WorldPos, float3 WorldNormal)
         float windowFalloff = _UdonRTSq(saturate(1.0 - _UdonRTSq(distSq * rcp(maxRangeSq))));
         falloff *= windowFalloff;
 
-        bool wantsShadow = rangesAndType.y >= 0.0;
+        bool wantsShadow = cookieShadowTypeRange.y >= 0.0;
         float shadowAtten = _UdonRTComputeShadowMapAtten(WorldPos, wantsShadow);
 
         diffuse += currentCol * _DynamicDiffuseBoost * nDotL * dirMask * falloff * shadowAtten;

@@ -34,6 +34,23 @@ internal static class ImporterFormat
         f == TextureFormat.ASTC_HDR_4x4 || f == TextureFormat.ASTC_HDR_6x6 || f == TextureFormat.ASTC_HDR_8x8
         || f == TextureFormat.RGBAHalf;
 
+    /// <summary>
+    /// Max texture size set in the TextureImporter for a platform (platform override if present,
+    /// otherwise the default platform settings). Returns fallback if the asset has no TextureImporter.
+    /// </summary>
+    public static int MaxSize(Texture t, string platform, int fallback)
+    {
+        if (t == null) return fallback;
+        string path = AssetDatabase.GetAssetPath(t);
+        if (string.IsNullOrEmpty(path)) return fallback;
+        var imp = AssetImporter.GetAtPath(path) as TextureImporter;
+        if (imp == null) return fallback;
+
+        var s = imp.GetPlatformTextureSettings(platform);
+        if (!s.overridden) s = imp.GetDefaultPlatformTextureSettings();
+        return s.maxTextureSize > 0 ? s.maxTextureSize : fallback;
+    }
+
     public static TextureFormat Resolve(string label, IEnumerable<Texture2D> textures, string platform,
         TextureFormat fallback, Func<TextureFormat, bool> accept)
     {

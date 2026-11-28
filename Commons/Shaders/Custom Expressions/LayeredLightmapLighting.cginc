@@ -20,12 +20,14 @@
     UNITY_DECLARE_TEX2DARRAY(_UdonMetallicArray);
     UNITY_DECLARE_TEX2DARRAY(_UdonRoughnessArray);
     UNITY_DECLARE_TEX2DARRAY(_UdonEmissionArray);
-    UNITY_DECLARE_TEX2D(_UdonMaterialTable);
+
+    #if defined(_UDON_MESH_ARRAYS_ON)
+        UNITY_DECLARE_TEX2D(_UdonMaterialTable);
+    #endif
 
     // Realtime Lighting
     UNITY_DECLARE_TEX2DARRAY(_UdonCookieArray);
-    UNITY_DECLARE_TEX2D(_UdonShadowMap);
-    
+
 
     uniform float _UdonReflectionArrayValid;
     uniform float _UdonLightmapSliceOffset;
@@ -48,30 +50,26 @@
     uniform float _UdonLODDistanceFar;
     uniform float _UdonLODMaxMip;
 
-    uniform float4 _UdonMaterialTable_TexelSize;
-    uniform float4x4 _UdonShadowViewMatrix;
-    uniform float4x4 _UdonShadowProjectionMatrix;
-    uniform float _Udon_LightNear;
-    uniform float _Udon_LightFar;
+    #if defined(_UDON_MESH_ARRAYS_ON)
+        uniform float4 _UdonMaterialTable_TexelSize;
+    #endif
 
     uniform float _UdonSpecCameraFadeEnd;
 
+    #include "UdonShadowAtlas.cginc"
+
     // Diffuse
-    static const float _MaxStaticDiffuseRange      = 15.0;
-    static const float _MaxStaticDiffuseRangeSq    = _MaxStaticDiffuseRange * _MaxStaticDiffuseRange;
     static const float _StaticDiffuseSmoothing     = 0.5;
 
-    // Per-type dynamic diffuse ranges (derivation in UdonRealtimeDiffuse.cginc).
-    static const float _MaxDynamicDiffuseRange_Point = 10.0; // 4*pi sr isotropic (Unity default range)
-    static const float _MaxDynamicDiffuseRange_Area  = 14.0; // sqrt(2) * 10: hemisphere emitter
-    static const float _MaxDynamicDiffuseRange_Spot  = 30.0; // ~3x: spot/flood reach ratio (FL1)
     static const half  _DynamicDiffuseBoost        = 0.5h;
+    static const float _DynamicDiffuseWrap         = 1.0;
     static const float _DynamicDiffuseSmoothing    = 0.5;
-    static const float _MinLightRadius             = 2.0;
-    static const float _UdonRealtimeDiffuseWrap    = 1.0;
+
+    static const float _MinLightRadius             = 0.1;
 
     static const half  _AreaIndirectBoost          = 0.02h;
     static const half  _AreaMaskTransitionWidth    = 0.1h;
+
 
     // Translucence 
     static const half  _SSSDistortion              = 0.05h;  // bends the light direction toward/through the normal (simulates the thickness traversed)
@@ -79,13 +77,10 @@
     static const half  _SSSAmbient                 = 0.0h;  // additional constant floor, 0 = disabled
 
     // Specular
-    static const float _MaxSpecularRange     = 15.0;
-    static const float _MaxSpecularRangeSq   = _MaxSpecularRange * _MaxSpecularRange;
-    static const half  _SpecBoostStatic      = 0.01h;
-    static const half  _SpecBoostDynamic     = 0.001h;
-    static const half  _MaxSpecIntensity     = 10.0h;
+    static const half  _SpecBoostStatic      = 0.1h;
+    static const half  _SpecBoostDynamic     = 0.01h;
+    static const half  _MaxSpecIntensity     = 5.0h;
     static const float _AreaSpecThin         = 0.5;
-    static const half  _SpecVisibilityRatio  = 0.05h;     // Visibility ratio: below 1% of the boost, the reflection is invisible
 
     // Anisotropy: roughness floor (alpha) on each axis, avoids division by ~0 when Anisotropy = ±1
     static const float _AnisoAlphaFloor      = 0.002;
@@ -97,35 +92,35 @@
     // Reflection
     static const half  _StaticReflectionBoost               = 1.0h;
     static const half  _DynamicReflectionBoost              = 1.0h;
-    static const float _DynamicReflectionSmoothing          = 1.0;
     static const float _DynamicReflectionOcclusionMin       = 0.3;
     static const float _DynamicReflectionOcclusionSmoothing = 0.1;
     static const float _UdonSpecCubeLodSteps                = 6.0;   
-    static const float _ReflectionOcclusionMin              = 0.3;
+    static const float _ReflectionOcclusionMin              = 0.25;
     static const float _ReflectionOcclusionMax              = 1.0;
-    static const half  _ReflectionOcclusionCutoff           = (half)(_ReflectionOcclusionMin * 0.33); // 33% of Min
-    static const float _ReflectionOcclusionSmoothing        = 0.3;
+    static const half _ReflectionOcclusionFloor             = 0.05h;
+    static const float _ReflectionOcclusionSmoothing        = 0.333;
 
-    // Shadow
-    static const float _UdonShadowBackfaceFadeStart  = -0.333; // start of the fade (N·L)
-    static const float _UdonShadowBackfaceFadeEnd    = 0.2; // end of the fade
+    // Directionals
+    static const float _DirectionalMaxDistance = 8.0;   
+    static const float _DirectionalSmoothing   = 1.0;
 
     // BRDF & utilities
     static const half  _NDotVFloor                 = 0.05h;
     static const half  _Alpha2Floor                = 0.002h;
     static const float _MathDivisorFloor           = 1e-4;
-    static const half  _BRDFDenominatorFloor       = 0.001h;
     static const float _MaxReflectionMipFallback   = 6.0;
 
     static const half3 LUM = half3(1.0h, 1.0h, 1.0h);
 
-    
-    half4 _UdonMaterialRow(float column, float row)
-    {
-        float2 uv = float2((column + 0.5) * _UdonMaterialTable_TexelSize.x,
-        (row + 0.5) * _UdonMaterialTable_TexelSize.y);
-        return UNITY_SAMPLE_TEX2D(_UdonMaterialTable, uv);
-    }
+
+    #if defined(_UDON_MESH_ARRAYS_ON)
+        half4 _UdonMaterialRow(float column, float row)
+        {
+            float2 uv = float2((column + 0.5) * _UdonMaterialTable_TexelSize.x,
+            (row + 0.5) * _UdonMaterialTable_TexelSize.y);
+            return UNITY_SAMPLE_TEX2D_LOD(_UdonMaterialTable, uv, 0);
+        }
+    #endif
 
 
     // The more the normal varies from one pixel to the next (minified normal map, curvature, distance),
@@ -257,8 +252,8 @@
 
     // The probe index assigned to the mesh stays fixed across its whole surface.
     half3 _UdonComputeReflectionArray(
-    float3 WorldPos, half3 N, half3 vDir, half3 R,
-    half nDotV, half Metallic, half Roughness, half3 F0,
+    float3 WorldPos, half3 R,
+    half nDotV, half Roughness, half3 F0,
     bool isDynamicMesh, half occlusionFactor, float assignedProbe)
     {
         float effectiveAssignedProbe = _UdonReflectionProbePreviewEnabled > 0.5
@@ -332,76 +327,15 @@
         return t * _UdonLODMaxMip;
     }
 
-    // NB: these three helpers are no longer called by _UdonAccumulateLight (masks inlined
-    // with a shared dot). Kept in case another include uses them.
-    half _UdonSpotMask(half3 L_norm, half3 lightFwd, half cosOuter, half cosInner)
-    {
-        half cosAngle = dot(-L_norm, lightFwd);
-        return smoothstep(cosOuter, cosInner, cosAngle);
-    }
-
-    half _UdonAreaMask(half3 L_norm, half3 lightFwd)
-    {
-        half frontDot = dot(-L_norm, lightFwd);
-        return smoothstep(-_AreaMaskTransitionWidth, _AreaMaskTransitionWidth, frontDot);
-    }
-
-    half _UdonAreaMaskSpecular(half3 L_norm, half3 lightFwd)
-    {
-        return saturate(dot(-L_norm, lightFwd) * 4.0h);
-    }
-
-    // 0 = point, 1 = spot, 2 = area (see LightingManager.GetLightTypeInt)
-    float _UdonMaxDynamicRangeSq(int lightType)
-    {
-        float r = (lightType == 1) ? _MaxDynamicDiffuseRange_Spot
-                  : (lightType == 2) ? _MaxDynamicDiffuseRange_Area
-                  : _MaxDynamicDiffuseRange_Point;
-        return r * r;
-    }
-
-
-    float _UdonInvSquare(float distSq) { return rcp(max(distSq, 1e-6)); }
-    float Sq(float x) { return x * x; }
-    half Sqh(half x) { return x * x; }
+    // cookieShadowTypeRange.z packs the light type and the Light.range: type + 4 * round(range * 16).
+    // type: 0 = point, 1 = spot, 2 = area (see LightingManager.GetLightTypeInt).
+    // range: metres, 1/16 m steps.
+    int   UdonPackedLightType(int packed)  { return packed & 3; }
+    float UdonPackedLightRange(int packed) { return (float)(packed >> 2) * (1.0 / 16.0); }
 
     half3 SampleLayerSlice(float2 uv, float sliceIndex, float lodBias)
     {
         return (half3)UNITY_SAMPLE_TEX2DARRAY_LOD(_UdonLightmapArray, float3(uv, sliceIndex), lodBias).rgb;
-    }
-
-    // Platform-specific projection adaptation
-    float4x4 _UdonGetShadowGPUProjection()
-    {
-        return _UdonShadowProjectionMatrix;
-    }
-
-    half _UdonComputeShadowMapShadow(float3 WorldPos, bool hasShadow)
-    {
-        if (!hasShadow || _UdonRealtimeShadowsEnabled < 0.5) return 1.0h;
-
-        float3 lightView = mul(_UdonShadowViewMatrix, float4(WorldPos, 1.0)).xyz;
-        float viewDepth = -lightView.z;
-        if (viewDepth < _Udon_LightNear || viewDepth > _Udon_LightFar) return 1.0h;
-
-        float4x4 gpuProjection = _UdonGetShadowGPUProjection();
-        float4 lightClip = mul(gpuProjection, float4(lightView, 1.0));
-        if (lightClip.w <= 1e-5) return 1.0h; // outside the frustum, let it through (to be tuned)
-        float3 shadowNDC = lightClip.xyz / lightClip.w;
-        float2 shadowUV = shadowNDC.xy * 0.5 + 0.5;
-
-        float2 edgeDist2 = min(shadowUV, 1.0 - shadowUV);
-        float edgeDist = min(edgeDist2.x, edgeDist2.y);
-        if (edgeDist <= 0.0) return 1.0h;
-
-        half receiverDepth = (half)saturate((viewDepth - _Udon_LightNear) / max(_Udon_LightFar - _Udon_LightNear, 1e-5));
-        half depthBias = 0.0005h;
-        half shadowDepth = (half)UNITY_SAMPLE_TEX2D_LOD(_UdonShadowMap, shadowUV, 0).r;
-        half atten = (receiverDepth <= shadowDepth + depthBias) ? 1.0h : 0.0h;
-
-        const float edgeFadeMargin = 0.05;
-        half edgeBlend = (half)smoothstep(0.0, edgeFadeMargin, edgeDist);
-        return lerp(1.0h, atten, edgeBlend);
     }
 
     // Per-pixel values (a2, lambdaV, alignThreshold, camFade) are computed once
@@ -418,7 +352,7 @@
     half  a2, half lambdaV, half camFade,
     float3 Tw, float3 Bw, float4 anisoP,
     half Thickness, half3 SubsurfaceColor,
-    float2 MainUV, float2 LightmapUV,
+    float2 LightmapUV,
     bool   isDynamicMesh,
     bool   arrayValid,
     bool   specPixelOn,
@@ -430,62 +364,65 @@
     {
         diffOut = (half3)0;
         specOut = (half3)0;
+
+        float4 liveColorAndIntensity = _UdonLightData[baseIdx + 1];
+        if (liveColorAndIntensity.w <= 1e-4) return;
+
         half currentSpecBoost = isDynamicMesh ? _SpecBoostDynamic : _SpecBoostStatic;
-        half specVisibilityCutoff = currentSpecBoost * _SpecVisibilityRatio;
 
         float4 layerSliceAndFlags = _UdonLightData[baseIdx + 6];
         int lightGroupMask = (int)round(layerSliceAndFlags.w);
         if (materialMask != 0 && (materialMask & lightGroupMask) == 0) return;
 
         float4 lightPosAndBakedIntensity = _UdonLightData[baseIdx + 0];
-        float4 liveColorAndIntensity     = _UdonLightData[baseIdx + 1];
         float4 forwardAndCosOuter        = _UdonLightData[baseIdx + 2];
         float4 rightAndWidth             = _UdonLightData[baseIdx + 3];
         float4 upAndHeight               = _UdonLightData[baseIdx + 4];
         float4 bakedColorAndRealtimeFlag = _UdonLightData[baseIdx + 5];
-        float4 rangesAndType             = _UdonLightData[baseIdx + 7];
-        int    lightType                 = (int)round(rangesAndType.z);
+        float4 cookieShadowTypeRange     = _UdonLightData[baseIdx + 7];
+        int    packedTypeRange           = (int)round(cookieShadowTypeRange.z);
+        int    lightType                 = UdonPackedLightType(packedTypeRange);
+        float  lightRange                = UdonPackedLightRange(packedTypeRange);
+        float  staticRangeSq             = lightRange * lightRange;
 
         bool diffuseOn  = layerSliceAndFlags.y > 0.5;
         bool specularOn = layerSliceAndFlags.z > 0.5;
         bool isBaked    = (!isDynamicMesh) && (bakedColorAndRealtimeFlag.w < 0.5);
 
-        #if defined(SHADER_API_MOBILE)
-            const bool canSpecularBase = false;      // Quest: never specular
-        #else
-            bool canSpecularBase = specularOn && specPixelOn;
-        #endif
+        bool canSpecularBase = specularOn && specPixelOn;   // same on PC and Quest
 
         float3 lightPos = lightPosAndBakedIntensity.xyz;
         float3 L_vector = lightPos - WorldPos;
         float  distSq   = dot(L_vector, L_vector);
+
+        bool inStaticRange   = false;
+        bool inRealtimeRange = false;
+        bool specInRange     = false;
 
         if (isBaked)
         {
             bool canStaticDiffuse = diffuseStaticEnabled && arrayValid && (layerSliceAndFlags.x >= 0) && diffuseOn;
             bool canSpecular      = canSpecularBase;
             if (!canStaticDiffuse && !canSpecular) return;
-            if (canStaticDiffuse && distSq <= _MaxStaticDiffuseRangeSq) {}
-            else if (canSpecular && distSq <= _MaxSpecularRangeSq) {}
-            else return;
+            inStaticRange = canStaticDiffuse && distSq <= staticRangeSq;
+            specInRange   = canSpecular      && distSq <= staticRangeSq;
+            if (!inStaticRange && !specInRange) return;
         }
         else
         {
             bool canRealtimeDiffuse = diffuseRealtimeEnabled && diffuseOn;
-            bool canSpecular = canSpecularBase && diffuseRealtimeEnabled;
+            bool canSpecular        = canSpecularBase && diffuseRealtimeEnabled;
             if (!canRealtimeDiffuse && !canSpecular) return;
-            // Per-type range: a focused spot beam stays bright farther away
-            // than unfocused point/area emission (see constants above).
-            if (canRealtimeDiffuse && distSq <= _UdonMaxDynamicRangeSq(lightType)) {}
-            else if (canSpecular && distSq <= _MaxSpecularRangeSq) {}
-            else return;
+            inRealtimeRange = canRealtimeDiffuse && distSq <= staticRangeSq;
+            specInRange     = canSpecular        && distSq <= staticRangeSq;
+            if (!inRealtimeRange && !specInRange) return;
         }
 
         float  invDist  = rsqrt(max(distSq, 1e-6));
         half3  L_norm   = (half3)(L_vector * invDist);
         half3  dirVec   = (half3)forwardAndCosOuter.xyz;
         half   cosOuter = (half)forwardAndCosOuter.w;
-        half   cosInner = (half)rangesAndType.w;
+        half   cosInner = (half)cookieShadowTypeRange.w;
 
         // Directional masks: a single shared dot, only the mask for the relevant type is computed.
         // 0 = point/directional, 1 = spot, 2 = area.
@@ -507,29 +444,31 @@
             }
         }
 
-        bool skippableByDirMask = !(isBaked && diffuseOn);
-
-        bool wantsAreaBackfill = (lightType == 2) && !isBaked && diffuseOn && diffuseRealtimeEnabled;
-
-        if (dirMask <= 1e-4h && skippableByDirMask && !wantsAreaBackfill) return;
+        // Le diffuse ne compte QUE si le pixel est réellement dans la range effective.
+        bool diffuseActive      = inStaticRange || inRealtimeRange;
+        bool wantsAreaBackfill  = (lightType == 2) && inRealtimeRange;
+        bool skippableByDirMask = !inStaticRange;
 
         half3 currentCol = (half3)(liveColorAndIntensity.rgb * liveColorAndIntensity.w);
         half  bakedInt   = max((half)lightPosAndBakedIntensity.w, (half)_MathDivisorFloor);
-        half  liveInt    = (half)liveColorAndIntensity.w;
 
         half shadowAtten = 1.0h;
         half cookieAtten = 1.0h;
-        int   shadowSlice = (int)round(rangesAndType.y);
+        int   shadowSlice = (int)round(cookieShadowTypeRange.y);
 
-        bool  wantsShadow = (shadowSlice >= 0) && !isBaked;
+        // Baked lights only carry the local player's shadow (world shadows are in the lightmap)
+        bool  wantsShadow = (shadowSlice >= 0);
         bool  cookieNeeded = (!isBaked) || canSpecularBase;
 
         if (wantsShadow)
-        shadowAtten = _UdonComputeShadowMapShadow(WorldPos, true);
+        shadowAtten = _UdonComputeShadowMapShadow(
+            cookieShadowTypeRange.y, lightType, cosOuter, bakedColorAndRealtimeFlag.w < 0.5,
+            lightPos, rightAndWidth.xyz, upAndHeight.xyz, forwardAndCosOuter.xyz,
+            WorldPos, (float3)defaultN);
 
         if (cookieNeeded)
         {
-            int cookieSlice = (int)round(rangesAndType.x);
+            int cookieSlice = (int)round(cookieShadowTypeRange.x);
             if (_UdonCookieArrayValid > 0.5 && cookieSlice >= 0 && lightType != 0)
             {
                 float3 lightToWorld = WorldPos - lightPos;
@@ -564,41 +503,60 @@
         {
             if (isBaked)
             {
-                if (diffuseStaticEnabled && arrayValid && (layerSliceAndFlags.x >= 0) && distSq <= _MaxStaticDiffuseRangeSq)
+                if (diffuseStaticEnabled && arrayValid && (layerSliceAndFlags.x >= 0) && distSq <= staticRangeSq)
                 {
                     float baseSlice = (float)layerSliceAndFlags.x + _UdonLightmapSliceOffset;
                     half3 bakedTransfer = SampleLayerSlice(LightmapUV, baseSlice, effectiveLod);
 
-                    half3 layerSample;
-                    if (_UdonDirectionalEnabled > 0.5h)
-                    {
-                        half diff = dot(N, L_norm) - dot(defaultN, L_norm);
-                        half t = saturate(diff + 0.5h);
-                        t = t * t * (3.0h - 2.0h * t);
-                        layerSample = bakedTransfer * (t * 2.0h);
-                    }
-                    else
-                    {
-                        layerSample = bakedTransfer;
-                    }
-
-                    // Gradual fade at the end of the range
-                    float t = distSq * rcp(_MaxStaticDiffuseRangeSq);
+                    float t = distSq * rcp(max(staticRangeSq, 1e-6));   // 0 = sur la light, 1 = au bord du range
                     half windowFalloff = 1.0h - smoothstep(1.0h - (half)_StaticDiffuseSmoothing, 1.0h, t);
 
+                    half3 layerSample = bakedTransfer;
+                    if (_UdonDirectionalEnabled > 0.5h)
+                    {
+                        // Direction et distance vers la source : point le plus proche du panneau pour une area, centre sinon
+                        half3 Ls      = L_norm;
+                        float distDir = distSq * invDist;
+                        if (lightType == 2)
+                        {
+                            float2 ext = float2(rightAndWidth.w, upAndHeight.w);
+                            float2 c = clamp(float2(dot(-L_vector, rightAndWidth.xyz),
+                            dot(-L_vector, upAndHeight.xyz)), -ext, ext);
+                            float3 Lv = L_vector + rightAndWidth.xyz * c.x + upAndHeight.xyz * c.y;
+                            float lvLenSq = max(dot(Lv, Lv), 1e-6);
+                            float lvInv   = rsqrt(lvLenSq);
+                            Ls      = (half3)(Lv * lvInv);
+                            distDir = lvLenSq * lvInv;
+                        }
+
+                        half diff = dot(N, Ls) - dot(defaultN, Ls);
+                        half s = saturate(diff + 0.5h);
+                        s = s * s * (3.0h - 2.0h * s);
+                        half ratio = s * 2.0h;
+
+                        // Fondu par distance max (indépendant du range de la light)
+                        float fadeWidth = max(_DirectionalMaxDistance * _DirectionalSmoothing, 1e-4);
+                        half dirFade = 1.0h - (half)smoothstep(_DirectionalMaxDistance - fadeWidth, _DirectionalMaxDistance, distDir);
+
+                        layerSample = bakedTransfer * lerp(1.0h, ratio, dirFade);
+                    }
+
                     half intensityRatio = saturate((half)liveColorAndIntensity.w / max((half)bakedInt, 0.001h));
-                    layerSample *= intensityRatio * windowFalloff;
+                    layerSample *= intensityRatio * windowFalloff * shadowAtten;
                     diffOut += layerSample;
                 }
             }
             else
             {
-                if (diffuseRealtimeEnabled && distSq <= _UdonMaxDynamicRangeSq(lightType))
+                if (diffuseRealtimeEnabled && distSq <= staticRangeSq)
                 {
                     half rawNoL = dot(N, L_norm);
-                    half nDotL = saturate((rawNoL + _UdonRealtimeDiffuseWrap) / (1.0h + _UdonRealtimeDiffuseWrap));
+
+                    half wrap  = isDynamicMesh ? (half)_DynamicDiffuseWrap : 0.0h;
+                    half nDotL = saturate((rawNoL + wrap) / (1.0h + wrap));
+
                     half diffFalloff = (half)rcp(distSq + _MinLightRadius * _MinLightRadius);
-                    half t = (half)(distSq * rcp(_UdonMaxDynamicRangeSq(lightType)));
+                    half t = (half)(distSq * rcp(max(staticRangeSq, 1e-6)));
                     half windowFalloff = 1.0h - smoothstep(1.0h - (half)_DynamicDiffuseSmoothing, 1.0h, t);
                     diffFalloff *= windowFalloff;
 
@@ -637,16 +595,22 @@
         // canSpecularBase already includes specPixelOn (hence the camera range test);
         // the camera fade (camFade) arrives precomputed as a parameter.
         if (!canSpecularBase) return;
-        if (lightType == 2 && specDirMask <= 1e-4h) return; // behind the emissive plane: no specular, diffuse already handled via the backfill
+        if (shadowAtten * cookieAtten <= 0.0h) return;
+        if (lightType != 0 && specDirMask <= 1e-4h) return;
 
-        // Specular range
-        if (distSq > _MaxSpecularRangeSq) return;
+
+        // --- OPTIM 1 : Seuil de lobe continu et sans branchement ---
+        // Décroît linéairement de 1.0 (miroir) à 0.0 (roughness >= ~0.7) sans saut à a2=0.25
+        half lobeThreshold = saturate(1.0h - 2.0h * a2);
+        half fadeWidth = 0.05h + a2 * 0.2h;
 
         // Representative point with angular LOD
         float lightRadius = max(rightAndWidth.w, upAndHeight.w);
         float angularSize = lightRadius * rsqrt(max(distSq, 1e-6)); // approximate angular size
 
         float3 repDiff;
+        float3 stableRepDiff = L_vector; // Par défaut pour Point/Spot, le centre suffit
+
         if (lightType == 0 || angularSize < 0.02)
         {
             // Point or very small source: the direct vector is enough
@@ -664,6 +628,13 @@
         }
         else // Area
         {
+            // --- OPTIM 2 : Distance stable pour l'atténuation ---
+            // Point le plus proche du rectangle (indépendant de la vue, évite le "pompage")
+            float2 extStable = float2(rightAndWidth.w, upAndHeight.w);
+            float2 cClosest = clamp(float2(dot(-L_vector, rightAndWidth.xyz), 
+            dot(-L_vector, upAndHeight.xyz)), -extStable, extStable);
+            stableRepDiff = L_vector + rightAndWidth.xyz * cClosest.x + upAndHeight.xyz * cClosest.y;
+
             // Intersection of the reflected ray with the panel plane, then clamp to the rectangle.
             float3 fwd = forwardAndCosOuter.xyz;
             float3 Rf  = (float3)R;
@@ -676,31 +647,24 @@
             repDiff = L_vector + rightAndWidth.xyz * clampP.x + upAndHeight.xyz * clampP.y;
         }
 
-        // Attenuation (distance to the representative point + range fade)
-        float repDistSq = max(dot(repDiff, repDiff), 1e-6);
-        half  specFalloff = (half)rcp(max(repDistSq, _MinLightRadius * _MinLightRadius));
-        half  tS = (half)(distSq * rcp(_MaxSpecularRangeSq));
+        float repDistSq    = max(dot(repDiff, repDiff), 1e-6);
+        float stableDistSq = max(dot(stableRepDiff, stableRepDiff), 1e-6);
+
+        // Attenuation (distance to the stable representative point + range fade)
+        half  specFalloff = (half)rcp(max(stableDistSq, _MinLightRadius * _MinLightRadius));
+        half  tS = (half)(distSq * rcp(max(staticRangeSq, 1e-6)));
         specFalloff *= 1.0h - smoothstep(0.7h, 1.0h, tS);
 
         half3 lDir = (half3)(repDiff * rsqrt(repDistSq));
 
         bool anisoOn = anisoP.w > 0.5; 
 
-        // Lobe test FIRST
-        half lobeThreshold = a2 < 0.25h
-        ? 1.0h - 2.0h * a2
-        : (1.0h - a2) * rcp(1.0h + a2);
-        if (dot(R, lDir) < lobeThreshold) return;
+        // --- OPTIM 3 : Lobe test avec Fade progressif ---
+        half NoR = dot(R, lDir);
+        half lobeFade = smoothstep(lobeThreshold - fadeWidth, min(lobeThreshold + fadeWidth, 1.0h), NoR);
 
-        // Early-out on intensity (computed only if inside the lobe)
-        half specEstimate = currentSpecBoost * max(currentCol.r, max(currentCol.g, currentCol.b))
-        * specFalloff * specDirMask * camFade * cookieAtten * shadowAtten;
-
-        half Dpeak = anisoOn
-        ? (half)min(rcp(3.14159265 * anisoP.x * anisoP.y), 256.0)
-        : (half)min(rcp(3.14159265h * a2 + 1e-7h), 256.0h);
-
-        if (specEstimate * Dpeak <= specVisibilityCutoff) return;
+        // Early out conservé si on est vraiment en dehors
+        if (lobeFade <= 0.001h) return;
 
         // GGX BRDF
         half3 H = lDir + vDir;
@@ -739,8 +703,10 @@
         }
         else
         {
-            half ggxDenom = max(nDotH * nDotH * (a2 - 1.0h) + 1.0h, 1e-7h);
-            D = a2 / (3.14159265h * ggxDenom * ggxDenom);
+            float nh  = (float)nDotH;
+            float a2f = (float)a2;
+            float den = max(nh * nh * (a2f - 1.0) + 1.0, 1e-7);
+            D = (half)min(a2f / (3.14159265 * den * den), 60000.0);
             half lambdaL = nDotL_spec * sqrt(a2 + (1.0h - a2) * nDotL_spec * nDotL_spec);
             Vis = 0.5h * rcp(max(lambdaV + lambdaL, 1e-5h));
         }
@@ -753,11 +719,11 @@
         half3 fresnel = F0 + (1.0h - F0) * fCurve;
 
         half horizonFade = saturate(nDotL_spec * 4.0h);
+        half DV = (half)min((float)D * (float)Vis, 2000.0);
+        half3 spec = currentCol * fresnel * (DV * specDirMask * specFalloff * camFade * currentSpecBoost * cookieAtten * shadowAtten * horizonFade);
 
-        half3 spec = currentCol * fresnel
-        * (D * Vis * specDirMask * specFalloff * camFade * currentSpecBoost
-        * cookieAtten * shadowAtten * horizonFade);
-        specOut = min(spec, (half3)_MaxSpecIntensity);
+        // On applique le fade progressif à la fin
+        specOut = min(spec * lobeFade, (half3)_MaxSpecIntensity);
     }
 
     // Inputs added at the end of the list (before the outs) so as not to break existing ASE connections:
@@ -825,6 +791,8 @@
         float2 nrg = Normal;
         float3 WorldNormal = DefaultNormal;
 
+        bool normalMapsOn = _UdonDirectionalEnabled > 0.5;
+
         float4 diffuseSample;
         float3 tint = DiffuseColor.rgb;
         float alpha;
@@ -872,10 +840,9 @@
             // Anisotropy
             Anisotropy = (float)row4.r;
 
-            // Normal
             nrg = 0.0;
 
-            if (row4.g > 0.5h)
+            if (row4.g > 0.5h && normalMapsOn)
             {
                 nrg = UNITY_SAMPLE_TEX2DARRAY(
                 _UdonNormalArray,
@@ -916,16 +883,32 @@
 
         #endif
 
-        float3 nTS = float3(nrg, sqrt(saturate(1.0 - dot(nrg, nrg))));
-        float3 Ng  = normalize(DefaultNormal);
-        float3 Tg  = WorldTangent - Ng * dot(WorldTangent, Ng);
-        float  tgL = dot(Tg, Tg);
-        
-        if (tgL > 1e-6)
+        float3 Ng = normalize(DefaultNormal);
+
+        if (normalMapsOn)
         {
-            Tg *= rsqrt(tgL);
-            float3 Bg = cross(Ng, Tg) * unity_WorldTransformParams.w;
-            WorldNormal = normalize(Tg * nTS.x + Bg * nTS.y + Ng * nTS.z);
+            float3 nTS = float3(nrg, sqrt(saturate(1.0 - dot(nrg, nrg))));
+            float3 Tg  = WorldTangent - Ng * dot(WorldTangent, Ng);
+            float  tgL = dot(Tg, Tg);
+
+            // Handedness déduite des dérivées UV (remplace tangent.w).
+            // Calculé hors du if(tgL) : les dérivées doivent rester en flux uniforme.
+            float3 dpdx = ddx(WorldPos);
+            float3 dpdy = ddy(WorldPos);
+            float2 duvdx = ddx(MainUV);
+            float2 duvdy = ddy(MainUV);
+            float3 dpdyPerp = cross(dpdy, Ng);
+            float3 dpdxPerp = cross(Ng, dpdx);
+            float3 Bd = dpdyPerp * duvdx.y + dpdxPerp * duvdy.y;
+
+            if (tgL > 1e-6)
+            {
+                Tg *= rsqrt(tgL);
+                float3 Bbase = cross(Ng, Tg);
+                float  sgn   = ((dot(Bbase, Bd) < 0.0) ? -1.0 : 1.0) * _ProjectionParams.x;
+                float3 Bg    = Bbase * sgn;
+                WorldNormal  = normalize(Tg * nTS.x + Bg * nTS.y + Ng * nTS.z);
+            }
         }
 
         float3 surfaceDiffuse = diffuseSample.rgb * tint;
@@ -943,11 +926,7 @@
         int loopCount = (int)round(meta.x);
         bool reflectionGlobalEnabled = meta.z > 0.5;
 
-        #if defined(SHADER_API_MOBILE)
-            const bool specularGlobalEnabled = false;
-        #else
-            bool specularGlobalEnabled = meta.w > 0.5;
-        #endif
+        bool specularGlobalEnabled = meta.w > 0.5;   // same on PC and Quest
 
         bool isDynamicMesh = IsDynamicMesh > 0.5;
         bool diffuseStaticEnabled = _UdonDiffuseStaticEnabled > 0.5;
@@ -955,7 +934,7 @@
         bool diffuseAnyEnabled = diffuseStaticEnabled || diffuseRealtimeEnabled;
         bool arrayValid = _UdonLightmapArrayValid > 0.5;
 
-        if (loopCount < 1) return 0;
+        if (loopCount < 1 && IsDynamicMesh < 0.5) return 0;
 
         half3 N = (half3)normalize(WorldNormal);
         half3 defaultN = (half3)normalize(DefaultNormal);
@@ -1026,7 +1005,7 @@
             a2, lambdaV, camFade,
             Tf, Bf, anisoP,
             (half)Thickness, (half3)SubsurfaceColor,
-            MainUV, LightmapUV,
+            LightmapUV,
             isDynamicMesh, arrayValid, specPixelOn,
             diffuseStaticEnabled, diffuseRealtimeEnabled,
             materialMask, diffC, specC
@@ -1070,34 +1049,33 @@
             }
         #endif
 
+        occlusionFactor = max(occlusionFactor, _ReflectionOcclusionFloor);
+
         half3 refl = 0;
 
         if (reflectionGlobalEnabled && _UdonReflectionArrayValid > 0.5)
         {
-            if (occlusionFactor > _ReflectionOcclusionCutoff) 
+            half3 Rrefl = R;
+            if (anisoActive)
             {
-                half3 Rrefl = R;
-                if (anisoActive)
-                {
-                    float3 vF   = (float3)vDir;
-                    float3 aDir = (aniso >= 0.0) ? Bf : Tf;
-                    float3 aT   = cross(aDir, vF);
-                    float3 aN   = cross(aT, aDir);
-                    float3 bent = lerp(Nf, aN, abs(aniso));
-                    float  bLenSq = dot(bent, bent);
-                    bent = (bLenSq > 1e-6) ? bent * rsqrt(bLenSq) : Nf;
-                    Rrefl = (half3)reflect(-vF, bent);
-                }
-
-                refl = _UdonComputeReflectionArray(
-                WorldPos, N, vDir, Rrefl,
-                nDotV, (half)Metallic, specularAARoughness,
-                F0, isDynamicMesh, occlusionFactor, ReflectionProbeAssignment
-                );
-
-                half roughnessFade = 1.0h - smoothstep(0.9h, 0.99h, (half)Roughness);
-                refl *= roughnessFade;
+                float3 vF   = (float3)vDir;
+                float3 aDir = (aniso >= 0.0) ? Bf : Tf;
+                float3 aT   = cross(aDir, vF);
+                float3 aN   = cross(aT, aDir);
+                float3 bent = lerp(Nf, aN, abs(aniso));
+                float  bLenSq = dot(bent, bent);
+                bent = (bLenSq > 1e-6) ? bent * rsqrt(bLenSq) : Nf;
+                Rrefl = (half3)reflect(-vF, bent);
             }
+
+            refl = _UdonComputeReflectionArray(
+            WorldPos, Rrefl,
+            nDotV, specularAARoughness,
+            F0, isDynamicMesh, occlusionFactor, ReflectionProbeAssignment
+            );
+
+            half roughnessFade = 1.0h - smoothstep(0.9h, 0.99h, (half)Roughness);
+            refl *= roughnessFade;
         }
 
         if (diffuseAnyEnabled)

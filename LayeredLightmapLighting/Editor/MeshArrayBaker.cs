@@ -226,7 +226,12 @@ public static partial class MeshArrayBaker
         var up = ch.Textures.Where(t => SourceRes(t) < res).ToList();
         var big = up.Where(t => SourceRes(t) * 2 <= res).ToList();   // upscale x2 or more
         float mb = (ch.Textures.Count + 1) * (long)res * res * (4f / 3f) / (1024f * 1024f); // ~1 byte/px (DXT5/BC7) + mips
-        Debug.Log($"[MeshArrays] {ch.Name}: {res}px, {ch.Textures.Count + 1} slices, ~{mb:F0} MB (PC)");
+#if UNITY_ANDROID
+        const string platformLabel = "Quest";
+#else
+        const string platformLabel = "PC";
+#endif
+        Debug.Log($"[MeshArrays] {ch.Name}: {res}px, {ch.Textures.Count + 1} slices, ~{mb:F0} MB ({platformLabel})");
         if (up.Count > 0)
             Debug.LogWarning($"[MeshArrays] {ch.Name}: {up.Count}/{ch.Textures.Count} slices upscaled to {res}px" +
                 (big.Count > 0 ? $" including {big.Count} at x2+: " +
@@ -242,7 +247,9 @@ public static partial class MeshArrayBaker
         int pcRes = ChooseResolution(ch);
 
 #if UNITY_ANDROID
-        var quest = BuildArray(ch, Mathf.Max(4, pcRes / 2), ch.ArrayName + "_Quest");
+        // With the Android build target active, the source textures are already sized by the Android
+        // importer (max size override): use that resolution as is, no extra halving.
+        var quest = BuildArray(ch, Mathf.Max(4, pcRes), ch.ArrayName + "_Quest");
         if (quest == null) return;
         BakeUtil.SaveOrReplace(quest, ch.PathQuest);
 #else

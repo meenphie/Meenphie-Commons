@@ -1,4 +1,4 @@
-// Made with Amplify Shader Editor v1.9.9.14
+// Made with Amplify Shader Editor v1.9.9.15
 // Available at the Unity Asset Store - http://u3d.as/y3X 
 Shader "Meenphie/Standard/Transparent/Cutout"
 {
@@ -7,7 +7,7 @@ Shader "Meenphie/Standard/Transparent/Cutout"
 		[Meenphie_DrawerCategory(SURFACE OPTIONS,true,0,0)] _CATEGORY_SURFACEOPTIONS( "CATEGORY_SURFACEOPTIONS", Float ) = 1
 		_DiffuseColor( "Diffuse Color", Color ) = ( 0.9058824, 0.9058824, 0.9058824, 1 )
 		[NoScaleOffset][SingleLineTexture] _MainTex( "Diffuse Map", 2D ) = "white" {}
-		[NoScaleOffset][SingleLineTexture] _BumpMap( "Normal", 2D ) = "bump" {}
+		[NoScaleOffset][Normal][SingleLineTexture] _BumpMap( "Normal", 2D ) = "bump" {}
 		_MaskClipValue( "Mask Clip Value", Range( 0, 1 ) ) = 0.5
 		[NoScaleOffset][SingleLineTexture] _MetallicMap( "Metallic", 2D ) = "black" {}
 		[NoScaleOffset][SingleLineTexture] _GlossinessMap( "Roughness", 2D ) = "black" {}
@@ -42,6 +42,8 @@ Shader "Meenphie/Standard/Transparent/Cutout"
 		[HideInInspector] GenKey__GlossinessMap( "Assign keyword _GLOSSINESSMAP", Float ) = 1.0
 		[HideInInspector] GenKey__BumpMap( "Assign keyword _BUMPMAP", Float ) = 1.0
 
+		//[Toggle(_ALPHATEST_ON)] _AlphaClip("Alpha Clipping", Float) = 1.0
+		//[Toggle(ASE_WRITE_DEPTH)] _WriteDepth("Write Depth", Float) = 1.0
 	}
 	
 	SubShader
@@ -58,6 +60,7 @@ Shader "Meenphie/Standard/Transparent/Cutout"
 		ZClip True
 		Cull Back
 		AlphaToMask Off
+		Conservative False
 		ColorMask RGBA
 		Blend One Zero, One Zero
 		BlendOp Add, Add
@@ -75,6 +78,8 @@ Shader "Meenphie/Standard/Transparent/Cutout"
 
 			#ifndef GLOBAL_HEADER_INCLUDED
 			#define GLOBAL_HEADER_INCLUDED
+			#define ASE_ADJUST_CLIP_POSITION( x ) x
+
 			float4 ComputeClipSpacePosition( float2 screenPosNorm, float deviceDepth )
 			{
 				float4 positionCS = float4( screenPosNorm * 2.0 - 1.0, deviceDepth, 1.0 );
@@ -105,7 +110,7 @@ Shader "Meenphie/Standard/Transparent/Cutout"
 			CGPROGRAM
 				#define ASE_SURFACE_TRANSPARENT
 				#define _ALPHATEST_ON
-				#define ASE_VERSION 19914
+				#define ASE_VERSION 19915
 
 				#pragma vertex vert
 				#pragma fragment frag
@@ -129,7 +134,11 @@ Shader "Meenphie/Standard/Transparent/Cutout"
 
 
 				#if defined(ASE_WRITE_DEPTH_CONSERVATIVE) && (SHADER_TARGET >= 45)
-					#define ASE_SV_DEPTH SV_DepthLessEqual
+					#if defined(UNITY_REVERSED_Z)
+						#define ASE_SV_DEPTH SV_DepthLessEqual
+					#else
+						#define ASE_SV_DEPTH SV_DepthGreaterEqual
+					#endif
 					#define ASE_SV_POSITION_QUALIFIERS linear noperspective centroid
 				#else
 					#define ASE_SV_DEPTH SV_Depth
@@ -242,12 +251,13 @@ Shader "Meenphie/Standard/Transparent/Cutout"
 					#if defined( ASE_SHADOWS )
 						UNITY_TRANSFER_SHADOW( o, v.texcoord );
 					#endif
+					o.pos = ASE_ADJUST_CLIP_POSITION( o.pos );
 					return o;
 				}
 
 				half4 frag( v2f IN 
 							#if defined( ASE_WRITE_DEPTH )
-								, out float outputDepth : SV_Depth
+								, out float outputDepth : ASE_SV_DEPTH
 							#endif
 				) : SV_Target
 				{
@@ -259,141 +269,141 @@ Shader "Meenphie/Standard/Transparent/Cutout"
 					float4 ScreenPos = ComputeScreenPos( ClipPos );
 
 					float3 _Vector0 = float3(0,0,0);
-					float localLayeredLightmapLighting3482_g60097 = ( 0.0 );
-					float4 Diffuse_Color6_g60097 = _DiffuseColor;
-					float4 DiffuseColor3482_g60097 = Diffuse_Color6_g60097;
-					float4 texCoord2426_g60097 = IN.ase_texcoord;
-					texCoord2426_g60097.xy = IN.ase_texcoord.xy * float2( 1,1 ) + float2( 0,0 );
-					float2 MainUV2420_g60097 = (texCoord2426_g60097).xy;
-					float2 UV3499_g60097 = MainUV2420_g60097;
-					float4 tex2DNode3476_g60097 = tex2D( _MainTex, UV3499_g60097 );
-					float4 Diffuse_Map3477_g60097 = tex2DNode3476_g60097;
-					float4 DiffuseMap3482_g60097 = Diffuse_Map3477_g60097;
-					float4 texCoord3368_g60097 = IN.ase_texcoord1;
-					texCoord3368_g60097.xy = IN.ase_texcoord1.xy * float2( 1,1 ) + float2( 0,0 );
-					float4 break3395_g60097 = round( texCoord3368_g60097 );
-					float Diffuse_Index3367_g60097 = break3395_g60097.x;
-					float DiffuseIndex3482_g60097 = Diffuse_Index3367_g60097;
+					float localLayeredLightmapLighting3482_g60107 = ( 0.0 );
+					float4 Diffuse_Color6_g60107 = _DiffuseColor;
+					float4 DiffuseColor3482_g60107 = Diffuse_Color6_g60107;
+					float4 texCoord2426_g60107 = IN.ase_texcoord;
+					texCoord2426_g60107.xy = IN.ase_texcoord.xy * float2( 1,1 ) + float2( 0,0 );
+					float2 MainUV2420_g60107 = (texCoord2426_g60107).xy;
+					float2 UV3499_g60107 = MainUV2420_g60107;
+					float4 tex2DNode3476_g60107 = tex2D( _MainTex, UV3499_g60107 );
+					float4 Diffuse_Map3477_g60107 = tex2DNode3476_g60107;
+					float4 DiffuseMap3482_g60107 = Diffuse_Map3477_g60107;
+					float4 texCoord3368_g60107 = IN.ase_texcoord1;
+					texCoord3368_g60107.xy = IN.ase_texcoord1.xy * float2( 1,1 ) + float2( 0,0 );
+					float4 break3395_g60107 = round( texCoord3368_g60107 );
+					float Diffuse_Index3367_g60107 = break3395_g60107.x;
+					float DiffuseIndex3482_g60107 = Diffuse_Index3367_g60107;
 					float3 ase_tangentWS = IN.ase_texcoord2.xyz;
-					float3 World_Tangent3448_g60097 = ase_tangentWS;
-					float3 WorldTangent3482_g60097 = World_Tangent3448_g60097;
+					float3 World_Tangent3448_g60107 = ase_tangentWS;
+					float3 WorldTangent3482_g60107 = World_Tangent3448_g60107;
 					float3 ase_normalWS = IN.ase_texcoord3.xyz;
-					float3 Default_Normal3336_g60097 = ase_normalWS;
-					float3 DefaultNormal3482_g60097 = Default_Normal3336_g60097;
-					float2 staticSwitch980_g60097 = ( float2 )0;
+					float3 Default_Normal3336_g60107 = ase_normalWS;
+					float3 DefaultNormal3482_g60107 = Default_Normal3336_g60107;
+					float2 staticSwitch980_g60107 = ( float2 )0;
 					#ifdef _BUMPMAP
 					{
-						float3 tex2DNode830_g60097 = UnpackNormal( tex2D( _BumpMap, UV3499_g60097 ) );
-						staticSwitch980_g60097 = (tex2DNode830_g60097).xy;
+						float3 tex2DNode830_g60107 = UnpackNormal( tex2D( _BumpMap, UV3499_g60107 ) );
+						staticSwitch980_g60107 = (tex2DNode830_g60107).xy;
 					}
 					#else
 					{
-						staticSwitch980_g60097 = float2( 0,0 );
+						staticSwitch980_g60107 = float2( 0,0 );
 					}
 					#endif
-					float2 Normal700_g60097 = staticSwitch980_g60097;
-					float2 Normal3482_g60097 = Normal700_g60097;
-					float Normal_Index3380_g60097 = break3395_g60097.y;
-					float NormalIndex3482_g60097 = Normal_Index3380_g60097;
-					float staticSwitch846_g60097 = ( float )0;
+					float2 Normal700_g60107 = staticSwitch980_g60107;
+					float2 Normal3482_g60107 = Normal700_g60107;
+					float Normal_Index3380_g60107 = break3395_g60107.y;
+					float NormalIndex3482_g60107 = Normal_Index3380_g60107;
+					float staticSwitch846_g60107 = ( float )0;
 					#ifdef _METALLICMAP
 					{
-						float4 tex2DNode48_g60097 = tex2D( _MetallicMap, UV3499_g60097 );
-						staticSwitch846_g60097 = tex2DNode48_g60097.r;
+						float4 tex2DNode48_g60107 = tex2D( _MetallicMap, UV3499_g60107 );
+						staticSwitch846_g60107 = tex2DNode48_g60107.r;
 					}
 					#else
 					{
-						staticSwitch846_g60097 = _Metallic;
+						staticSwitch846_g60107 = _Metallic;
 					}
 					#endif
-					float Metallic1239_g60097 = staticSwitch846_g60097;
-					float Metallic3482_g60097 = Metallic1239_g60097;
-					float Metallic_Index3382_g60097 = break3395_g60097.z;
-					float MetallicIndex3482_g60097 = Metallic_Index3382_g60097;
-					float staticSwitch845_g60097 = ( float )0;
+					float Metallic1239_g60107 = staticSwitch846_g60107;
+					float Metallic3482_g60107 = Metallic1239_g60107;
+					float Metallic_Index3382_g60107 = break3395_g60107.z;
+					float MetallicIndex3482_g60107 = Metallic_Index3382_g60107;
+					float staticSwitch845_g60107 = ( float )0;
 					#ifdef _GLOSSINESSMAP
 					{
-						float4 tex2DNode64_g60097 = tex2D( _GlossinessMap, UV3499_g60097 );
-						staticSwitch845_g60097 = tex2DNode64_g60097.r;
+						float4 tex2DNode64_g60107 = tex2D( _GlossinessMap, UV3499_g60107 );
+						staticSwitch845_g60107 = tex2DNode64_g60107.r;
 					}
 					#else
 					{
-						staticSwitch845_g60097 = _Glossiness;
+						staticSwitch845_g60107 = _Glossiness;
 					}
 					#endif
-					float Roughness1399_g60097 = staticSwitch845_g60097;
-					float Roughness3482_g60097 = Roughness1399_g60097;
-					float Roughness_Index3379_g60097 = break3395_g60097.w;
-					float RoughnessIndex3482_g60097 = Roughness_Index3379_g60097;
-					float Anisotropy3482_g60097 = _Anisotropy;
-					float3 Emission_Color86_g60097 = _EmissionColor;
-					float3 EmissionColor3482_g60097 = Emission_Color86_g60097;
-					float4 tex2DNode81_g60097 = tex2D( _EmissionMap, UV3499_g60097 );
-					float3 Emission3416_g60097 = tex2DNode81_g60097.rgb;
-					float3 Emission3482_g60097 = Emission3416_g60097;
-					float Emission_Intensity3417_g60097 = _EmissionIntensity;
-					float EmissionIntensity3482_g60097 = Emission_Intensity3417_g60097;
-					float4 texCoord3407_g60097 = IN.ase_texcoord4;
-					texCoord3407_g60097.xy = IN.ase_texcoord4.xy * float2( 1,1 ) + float2( 0,0 );
-					float Emission_Index3406_g60097 = texCoord3407_g60097.z;
-					float EmissionIndex3482_g60097 = Emission_Index3406_g60097;
-					float3 Subsurface_Color3358_g60097 = _SubsurfaceColor.rgb;
-					float3 SubsurfaceColor3482_g60097 = Subsurface_Color3358_g60097;
-					float Thickness3482_g60097 = _Thickness;
+					float Roughness1399_g60107 = staticSwitch845_g60107;
+					float Roughness3482_g60107 = Roughness1399_g60107;
+					float Roughness_Index3379_g60107 = break3395_g60107.w;
+					float RoughnessIndex3482_g60107 = Roughness_Index3379_g60107;
+					float Anisotropy3482_g60107 = _Anisotropy;
+					float3 Emission_Color86_g60107 = _EmissionColor;
+					float3 EmissionColor3482_g60107 = Emission_Color86_g60107;
+					float4 tex2DNode81_g60107 = tex2D( _EmissionMap, UV3499_g60107 );
+					float3 Emission3416_g60107 = tex2DNode81_g60107.rgb;
+					float3 Emission3482_g60107 = Emission3416_g60107;
+					float Emission_Intensity3417_g60107 = _EmissionIntensity;
+					float EmissionIntensity3482_g60107 = Emission_Intensity3417_g60107;
+					float4 texCoord3407_g60107 = IN.ase_texcoord4;
+					texCoord3407_g60107.xy = IN.ase_texcoord4.xy * float2( 1,1 ) + float2( 0,0 );
+					float Emission_Index3406_g60107 = texCoord3407_g60107.z;
+					float EmissionIndex3482_g60107 = Emission_Index3406_g60107;
+					float3 Subsurface_Color3358_g60107 = _SubsurfaceColor.rgb;
+					float3 SubsurfaceColor3482_g60107 = Subsurface_Color3358_g60107;
+					float Thickness3482_g60107 = _Thickness;
 					float3 ase_positionWS = IN.ase_texcoord5.xyz;
 					float3 ase_viewVectorWS = ( ( unity_OrthoParams.w == 0 ) ? _WorldSpaceCameraPos - ase_positionWS : UNITY_MATRIX_V[ 2 ].xyz );
 					float3 ase_viewDirWS = normalize( ase_viewVectorWS );
-					float3 View_Direction2511_g60097 = ase_viewDirWS;
-					float3 ViewDir3482_g60097 = View_Direction2511_g60097;
-					float3 World_Position2505_g60097 = ase_positionWS;
-					float3 WorldPos3482_g60097 = World_Position2505_g60097;
-					float2 MainUV3482_g60097 = UV3499_g60097;
-					float2 LightmapUV2361_g60097 = (texCoord2426_g60097).zw;
-					float2 LightmapUV3482_g60097 = LightmapUV2361_g60097;
-					float LightGroupMask3482_g60097 = _LightGroupMask;
-					float IsDynamicMesh3482_g60097 = _IsDynamicMesh;
-					float Material_Column3402_g60097 = round( texCoord3407_g60097 ).w;
-					float MaterialColumn3482_g60097 = Material_Column3402_g60097;
-					float2 texCoord3441_g60097 = IN.ase_texcoord6.xy * float2( 1,1 ) + float2( 0,0 );
-					float Ref_lectionProbe_Assignment3442_g60097 = texCoord3441_g60097.x;
-					float ReflectionProbeAssignment3482_g60097 = Ref_lectionProbe_Assignment3442_g60097;
-					float3 Diffuse3482_g60097 = float3( 0,0,0 );
-					float3 Specular3482_g60097 = float3( 0,0,0 );
-					float3 Reflection3482_g60097 = float3( 0,0,0 );
-					float3 EmissionOut3482_g60097 = float3( 0,0,0 );
-					float AlphaOut3482_g60097 = 0.0;
-					LayeredLightmapLighting( DiffuseColor3482_g60097 , DiffuseMap3482_g60097 , DiffuseIndex3482_g60097 , WorldTangent3482_g60097 , DefaultNormal3482_g60097 , Normal3482_g60097 , NormalIndex3482_g60097 , Metallic3482_g60097 , MetallicIndex3482_g60097 , Roughness3482_g60097 , RoughnessIndex3482_g60097 , Anisotropy3482_g60097 , EmissionColor3482_g60097 , Emission3482_g60097 , EmissionIntensity3482_g60097 , EmissionIndex3482_g60097 , SubsurfaceColor3482_g60097 , Thickness3482_g60097 , ViewDir3482_g60097 , WorldPos3482_g60097 , MainUV3482_g60097 , LightmapUV3482_g60097 , LightGroupMask3482_g60097 , IsDynamicMesh3482_g60097 , MaterialColumn3482_g60097 , ReflectionProbeAssignment3482_g60097 , Diffuse3482_g60097 , Specular3482_g60097 , Reflection3482_g60097 , EmissionOut3482_g60097 , AlphaOut3482_g60097 );
+					float3 View_Direction2511_g60107 = ase_viewDirWS;
+					float3 ViewDir3482_g60107 = View_Direction2511_g60107;
+					float3 World_Position2505_g60107 = ase_positionWS;
+					float3 WorldPos3482_g60107 = World_Position2505_g60107;
+					float2 MainUV3482_g60107 = UV3499_g60107;
+					float2 LightmapUV2361_g60107 = (texCoord2426_g60107).zw;
+					float2 LightmapUV3482_g60107 = LightmapUV2361_g60107;
+					float LightGroupMask3482_g60107 = _LightGroupMask;
+					float IsDynamicMesh3482_g60107 = _IsDynamicMesh;
+					float Material_Column3402_g60107 = round( texCoord3407_g60107 ).w;
+					float MaterialColumn3482_g60107 = Material_Column3402_g60107;
+					float2 texCoord3441_g60107 = IN.ase_texcoord6.xy * float2( 1,1 ) + float2( 0,0 );
+					float Ref_lectionProbe_Assignment3442_g60107 = texCoord3441_g60107.x;
+					float ReflectionProbeAssignment3482_g60107 = Ref_lectionProbe_Assignment3442_g60107;
+					float3 Diffuse3482_g60107 = float3( 0,0,0 );
+					float3 Specular3482_g60107 = float3( 0,0,0 );
+					float3 Reflection3482_g60107 = float3( 0,0,0 );
+					float3 EmissionOut3482_g60107 = float3( 0,0,0 );
+					float AlphaOut3482_g60107 = 0.0;
+					LayeredLightmapLighting( DiffuseColor3482_g60107 , DiffuseMap3482_g60107 , DiffuseIndex3482_g60107 , WorldTangent3482_g60107 , DefaultNormal3482_g60107 , Normal3482_g60107 , NormalIndex3482_g60107 , Metallic3482_g60107 , MetallicIndex3482_g60107 , Roughness3482_g60107 , RoughnessIndex3482_g60107 , Anisotropy3482_g60107 , EmissionColor3482_g60107 , Emission3482_g60107 , EmissionIntensity3482_g60107 , EmissionIndex3482_g60107 , SubsurfaceColor3482_g60107 , Thickness3482_g60107 , ViewDir3482_g60107 , WorldPos3482_g60107 , MainUV3482_g60107 , LightmapUV3482_g60107 , LightGroupMask3482_g60107 , IsDynamicMesh3482_g60107 , MaterialColumn3482_g60107 , ReflectionProbeAssignment3482_g60107 , Diffuse3482_g60107 , Specular3482_g60107 , Reflection3482_g60107 , EmissionOut3482_g60107 , AlphaOut3482_g60107 );
 					#ifdef _DIFFUSE_ON
-					float3 staticSwitch3319_g60097 = Diffuse3482_g60097;
+					float3 staticSwitch3319_g60107 = Diffuse3482_g60107;
 					#else
-					float3 staticSwitch3319_g60097 = _Vector0;
+					float3 staticSwitch3319_g60107 = _Vector0;
 					#endif
 					#ifdef _SPECULARS_ON
-					float3 staticSwitch3317_g60097 = Specular3482_g60097;
+					float3 staticSwitch3317_g60107 = Specular3482_g60107;
 					#else
-					float3 staticSwitch3317_g60097 = _Vector0;
+					float3 staticSwitch3317_g60107 = _Vector0;
 					#endif
 					#ifdef _REFLECTIONS_ON
-					float3 staticSwitch3318_g60097 = Reflection3482_g60097;
+					float3 staticSwitch3318_g60107 = Reflection3482_g60107;
 					#else
-					float3 staticSwitch3318_g60097 = _Vector0;
+					float3 staticSwitch3318_g60107 = _Vector0;
 					#endif
-					float3 Color357_g60105 = ( staticSwitch3319_g60097 + staticSwitch3317_g60097 + staticSwitch3318_g60097 + EmissionOut3482_g60097 );
-					float3 staticSwitch359_g60105 = ( float3 )0;
+					float3 Color357_g60108 = ( staticSwitch3319_g60107 + staticSwitch3317_g60107 + staticSwitch3318_g60107 + EmissionOut3482_g60107 );
+					float3 staticSwitch359_g60108 = ( float3 )0;
 					#ifdef SHADER_API_MOBILE
 					{
-						float3 LUT51_g60105 = tex3D( _LUT, ( ( log10( ( ( Color357_g60105 * 5.555556 ) + 0.047996 ) ) * 0.244161 ) + 0.386036 ) ).rgb;
-						staticSwitch359_g60105 = LUT51_g60105;
+						float3 LUT51_g60108 = tex3D( _LUT, ( ( log10( ( ( Color357_g60108 * 5.555556 ) + 0.047996 ) ) * 0.244161 ) + 0.386036 ) ).rgb;
+						staticSwitch359_g60108 = LUT51_g60108;
 					}
 					#else
 					{
-						staticSwitch359_g60105 = Color357_g60105;
+						staticSwitch359_g60108 = Color357_g60108;
 					}
 					#endif
 					
 
-					float3 Color = staticSwitch359_g60105;
-					float Alpha = AlphaOut3482_g60097;
+					float3 Color = staticSwitch359_g60108;
+					float Alpha = AlphaOut3482_g60107;
 					half AlphaClipThreshold = _MaskClipValue;
 					half AlphaClipThresholdShadow = 0.5;
 
@@ -422,14 +432,14 @@ Shader "Meenphie/Standard/Transparent/Cutout"
 	Fallback Off
 }
 /*ASEBEGIN
-Version=19914
+Version=19915
 {"type":"AmplifyShaderEditor.RangedFloatNode, AmplifyShaderEditor","id":3021,"pos":[256,-1024],"params":["Inherit","False","Property","_Offset","Offset","35","0","Create","True","0","0","0","True","0","False","Object","-1","","0","-1","0","0","0","1","FLOAT","0"]}
-{"type":"AmplifyShaderEditor.FunctionNode, AmplifyShaderEditor","id":3063,"pos":[192,-1200],"params":["Inherit","False","Meenphie","0","","60097","5cc94f8f8e02d10598af4792603e1e57","2,3498,0,1008,1","0","3","FLOAT3","624","FLOAT","156","FLOAT","427"]}
-{"type":"AmplifyShaderEditor.TemplateMultiPassMasterNode, AmplifyShaderEditor","id":3029,"pos":[512,-1200],"params":["Float","False","False","-1","3","AmplifyShaderEditor.MaterialInspector","0","7","New Amplify Shader","0770190933193b94aaa3065e307002fa","True","ExtraPrePass","0","0","ExtraPrePass","6","False","True","1","1","False","","0","False","","1","1","False","","0","False","","True","1","False","","1","False","","False","False","False","False","False","False","False","False","False","True","0","False","","False","True","0","False","","False","True","True","True","True","True","0","False","","False","False","False","False","False","False","False","True","False","0","False","","255","False","","255","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","False","True","1","False","","False","True","True","0","False","","0","False","","True","1","False","","True","1","RenderType=Opaque=RenderType","True","3","True","12","all","0","True","True","2","5","False","","10","False","","1","1","False","","0","False","","False","False","False","False","False","False","False","False","False","False","False","False","True","0","False","","False","True","True","True","True","True","0","False","","False","False","False","False","False","False","False","True","False","0","False","","255","False","","255","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","True","True","1","False","","True","3","False","","True","True","0","True","_Offset","0","True","_Offset","False","False","False","False","0","","0","0","Standard","0","False","0"]}
-{"type":"AmplifyShaderEditor.TemplateMultiPassMasterNode, AmplifyShaderEditor","id":3030,"pos":[512,-1200],"params":["Float","False","True","-1","3","AmplifyShaderEditor.MaterialInspector","0","7","Meenphie/Standard/Transparent/Cutout","0770190933193b94aaa3065e307002fa","True","Unlit","0","1","Unlit","8","True","True","0","5","False","","10","False","","1","1","False","","0","False","","True","1","False","","1","False","","False","False","False","False","False","False","False","False","False","True","0","False","","True","True","0","False","","False","True","True","True","True","True","0","False","","False","False","False","False","False","False","False","True","False","0","False","","255","False","","255","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","True","True","1","False","","False","True","True","0","True","_Offset","0","True","_Offset","True","1","False","","True","2","RenderType=Transparent=RenderType","Queue=Transparent=Queue=0","True","5","True","4","d3d11","gles3","metal","vulkan","0","True","True","2","5","False","","10","False","","3","1","False","","10","False","","True","1","False","","1","False","","False","False","False","False","False","False","False","False","False","False","True","True","2","False","","False","True","True","True","True","True","0","False","","False","False","False","False","False","False","False","True","False","0","False","","255","False","","255","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","True","True","0","False","","True","3","False","","True","True","0","True","_Offset","0","True","_Offset","False","False","False","False","2","Include","","False","","Native","False","0","0","","Pragma","shader_feature_local __ _UDON_MESH_ARRAYS_ON","False","","Custom","False","0","0","","","0","0","Standard","10","Surface","1","639175543355264160","  Keep Alpha","0","0","  Blend","0","0","Alpha Clipping","1","639175543365250740","  Use Shadow Threshold","0","0","Cast Shadows","0","639175543372870430","Write Depth","0","0","  Conservative","0","0","Extra Pre Pass","0","0","Vertex Position","1","0","0","3","False","True","False","False","","False","0"]}
-{"type":"AmplifyShaderEditor.TemplateMultiPassMasterNode, AmplifyShaderEditor","id":3031,"pos":[512,-1200],"params":["Float","False","False","-1","3","AmplifyShaderEditor.MaterialInspector","0","7","New Amplify Shader","0770190933193b94aaa3065e307002fa","True","ShadowCaster","0","2","ShadowCaster","0","False","True","1","1","False","","0","False","","1","1","False","","0","False","","True","1","False","","1","False","","False","False","False","False","False","False","False","False","False","True","0","False","","False","True","0","False","","False","True","True","True","True","True","0","False","","False","False","False","False","False","False","False","True","False","0","False","","255","False","","255","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","False","True","1","False","","False","True","True","0","False","","0","False","","True","1","False","","True","1","RenderType=Opaque=RenderType","True","3","True","12","all","0","False","False","False","False","False","False","False","False","False","False","False","False","True","0","False","","False","False","False","False","False","False","False","False","False","False","False","False","False","True","1","False","","True","3","False","","False","False","True","1","LightMode=ShadowCaster","False","False","0","","0","0","Standard","0","False","0"]}
-{"wire":[3030,0,3063,624]}
-{"wire":[3030,7,3063,156]}
-{"wire":[3030,8,3063,427]}
+{"type":"AmplifyShaderEditor.FunctionNode, AmplifyShaderEditor","id":3064,"pos":[192,-1200],"params":["Inherit","False","Meenphie","0","","60107","5cc94f8f8e02d10598af4792603e1e57","2,3498,0,1008,1","0","3","FLOAT3","624","FLOAT","156","FLOAT","427"]}
+{"type":"AmplifyShaderEditor.TemplateMultiPassMasterNode, AmplifyShaderEditor","id":3029,"pos":[512,-1200],"params":["Float","False","False","-1","3","AmplifyShaderEditor.MaterialInspector","0","7","New Amplify Shader","0770190933193b94aaa3065e307002fa","True","ExtraPrePass","0","0","ExtraPrePass","6","False","True","1","1","False","","0","False","","1","1","False","","0","False","","True","1","False","","1","False","","False","False","False","False","False","False","False","False","False","True","0","False","","False","True","0","False","","False","True","True","True","True","True","0","False","","False","False","False","False","False","False","False","True","False","0","False","","255","False","","255","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","False","True","1","False","","False","True","True","0","False","","0","False","","True","1","False","","True","1","RenderType=Opaque=RenderType","True","3","True","12","all","0","True","0","False","","True","True","2","5","False","","10","False","","1","1","False","","0","False","","False","False","False","False","False","False","False","False","False","False","False","False","True","0","False","","False","True","True","True","True","True","0","False","","False","False","False","False","False","False","False","True","False","0","False","","255","False","","255","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","True","True","1","False","","True","3","False","","True","True","0","True","_Offset","0","True","_Offset","False","False","False","False","0","False","","0","0","Standard","0","False","0"]}
+{"type":"AmplifyShaderEditor.TemplateMultiPassMasterNode, AmplifyShaderEditor","id":3030,"pos":[512,-1200],"params":["Float","False","True","-1","3","AmplifyShaderEditor.MaterialInspector","0","7","Meenphie/Standard/Transparent/Cutout","0770190933193b94aaa3065e307002fa","True","Unlit","0","1","Unlit","8","True","True","0","5","False","","10","False","","1","1","False","","0","False","","True","1","False","","1","False","","False","False","False","False","False","False","False","False","False","True","0","False","","True","True","0","False","","False","True","True","True","True","True","0","False","","False","False","False","False","False","False","False","True","False","0","False","","255","False","","255","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","True","True","1","False","","False","True","True","0","True","_Offset","0","True","_Offset","True","1","False","","True","2","RenderType=Transparent=RenderType","Queue=Transparent=Queue=0","True","5","True","4","d3d11","gles3","metal","vulkan","0","True","0","False","","True","True","2","5","False","","10","False","","3","1","False","","10","False","","True","1","False","","1","False","","False","False","False","False","False","False","False","False","False","False","True","True","2","False","","False","True","True","True","True","True","0","False","","False","False","False","False","False","False","False","True","False","0","False","","255","False","","255","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","True","True","0","False","","True","3","False","","True","True","0","True","_Offset","0","True","_Offset","False","False","False","False","2","Include","","False","","Native","False","0","0","","Pragma","shader_feature_local __ _UDON_MESH_ARRAYS_ON","False","","Custom","False","0","0","","False","","0","0","Standard","11","Surface","1","639175543355264160","  Keep Alpha","0","0","  Blend","0","0","Double-Sided","0","0","Alpha Clipping","1","639175543365250740","  Use Shadow Threshold","0","0","Cast Shadows","0","639175543372870430","Write Depth","0","0","  Conservative","0","0","Extra Pre Pass","0","0","Vertex Position","1","0","0","3","ExtraPrePass","False","Unlit","True","ShadowCaster","False","False","","False","0"]}
+{"type":"AmplifyShaderEditor.TemplateMultiPassMasterNode, AmplifyShaderEditor","id":3031,"pos":[512,-1200],"params":["Float","False","False","-1","3","AmplifyShaderEditor.MaterialInspector","0","7","New Amplify Shader","0770190933193b94aaa3065e307002fa","True","ShadowCaster","0","2","ShadowCaster","0","False","True","1","1","False","","0","False","","1","1","False","","0","False","","True","1","False","","1","False","","False","False","False","False","False","False","False","False","False","True","0","False","","False","True","0","False","","False","True","True","True","True","True","0","False","","False","False","False","False","False","False","False","True","False","0","False","","255","False","","255","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","0","False","","False","True","1","False","","False","True","True","0","False","","0","False","","True","1","False","","True","1","RenderType=Opaque=RenderType","True","3","True","12","all","0","True","0","False","","False","False","False","False","False","False","False","False","False","False","False","False","True","0","False","","False","False","False","False","False","False","False","False","False","False","False","False","False","True","1","False","","True","3","False","","False","False","True","1","LightMode=ShadowCaster","False","False","0","False","","0","0","Standard","0","False","0"]}
+{"wire":[3030,0,3064,624]}
+{"wire":[3030,7,3064,156]}
+{"wire":[3030,8,3064,427]}
 ASEEND*/
-//CHKSM=FD858F1F18BBBFC540A244E047A81070344C9BD4
+//CHKSM=571B3FE1ED0FD47144E6320CC56A1632786CAA38

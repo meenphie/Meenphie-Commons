@@ -16,12 +16,13 @@ public enum LightFaultState { Normal, Broken, Panic, Off }
 ///              + 2   forward.xyz, cosOuter
 ///              + 3   right.xyz, half-width (area)
 ///              + 4   up.xyz, half-height (area)
-///              + 5   baked color.rgb, realtime flag
+///              + 5   0,0,0 (was baked color, no longer read), realtime flag
 ///              + 6   lightmap slice, diffuse on, specular on, group mask
-///              + 7   cookie slice, shadow slot (-1 = none), type (0 point / 1 spot / 2 area), cosInner
+///              + 7   cookie slice, first shadow tile (-1 = none), type + 4 * round(range * 16) (type: 0 point / 1 spot / 2 area; range = Light.range in m), cosInner
 ///
 /// Vocabulary: "child" = index into childLights (stable); "merged" = compacted index of the active
-/// lights (changes on every rebuild); "slot" = position in the array sent to the shader (sorted by distance).
+/// lights (changes on every rebuild); "slot" = position in the array sent to the shader (sorted by distance);
+/// "shadow slot" = tile of the shadow atlas (stable per child while the light stays in a slot).
 /// </summary>
 [UdonBehaviourSyncMode(BehaviourSyncMode.None)]
 public class LightingManager : UdonSharpBehaviour
@@ -29,7 +30,11 @@ public class LightingManager : UdonSharpBehaviour
     // Constants
     private const int MAX_LIGHTS = 32;          // must stay consistent with _UdonLightData[MAX_LIGHTS * 8 + 1] on the shader side
     private const int SLOT_STRIDE = 8;
-    private const int MAX_SHADOW_SLOTS = 1;
+    private const float RANGE_STEPS_PER_METER = 16f;   // must stay consistent with UdonPackedLightRange in the shader
+    public const int MAX_SHADOW_TILES = 64;     // must stay consistent with ShadowAtlasCaster.SHADOW_TILES and UDON_SHADOW_TILES
+    public const int SHADOW_FACE_SPOT = 6;      // tile key face value for a single spot frustum (0..5 = cube faces)
+    public const int SHADOW_FACE_PLAYER = 7;    // baked light: 1 frustum aimed at the local player, player-only casters
+    private const float WIDE_SPOT_COS = 0.5f;   // spot angle > 120°: hemisphere (5 cube faces), same test in the shader
 
     private const float MOTION_EPSILON_SQ = 0.000001f;      // 1 mm
     private const float ROTATION_EPSILON_DOT = 0.9998477f;  // ~2° difference
@@ -48,26 +53,22 @@ public class LightingManager : UdonSharpBehaviour
 
     // Inspector
     [Header("1. Global Settings (Distance & Performance)")]
-    [Tooltip("Global distance (m) within which lights are loaded around the player.")]
+    [Tooltip("Global distance (m) within which lights are loaded around the player. A light's own range is added to it (the range applies to the lit pixel, not to the camera).")]
     public float rangeScale = 50f;
     [Tooltip("Interval (s) between two light checks. 0 = every frame.")]
     public float enabledPollInterval = 0.1f;
-    [Tooltip("Minimum distance before angle culling is applied (prevents lights that are too close from disappearing).")]
+    [Tooltip("Minimum distance before angle culling is applied (the light's own range is added to it, prevents lights that are too close from disappearing).")]
     public float coneCullMinDistance = 15f;
 
-    [Header("2. Diffuse Culling (Light / Shadows)")]
-    [Tooltip("View angle (degrees) within which lights that contribute DIFFUSE are kept. 360 = no culling.")]
+    [Header("2. View Culling (Diffuse and Specular)")]
+    [Tooltip("View angle (degrees) within which lights are kept (same angle for diffuse and specular). 360 = no culling.")]
     public float fovCullAngle = 240f;
 
     [Header("3. Specular Culling (Reflections)")]
-    [Tooltip("Maximum number of slots used for specular.")]
-    [Range(1, MAX_LIGHTS)] public int activeSpecularCount = MAX_LIGHTS;
     [Tooltip("Maximum distance (m) at which the specular reflection is computed on the GPU.")]
     public float specCameraFadeEnd = 20f;
     [Tooltip("CPU safety margin (m) to prevent the reflection from flickering (popping) when the player steps back.")]
     public float specCullMargin = 0f;
-    [Tooltip("View angle (degrees) within which lights that contribute ONLY SPECULAR are kept. Warning: too low causes popping when turning the head.")]
-    public float specularFovCullAngle = 90f;
 
     [Header("4. Lightmaps & Mesh Data")]
     public Texture2D materialTable;
@@ -93,18 +94,18 @@ public class LightingManager : UdonSharpBehaviour
     public Texture2DArray roughnessArrayPC;
     public Texture2DArray emissionArrayPC;
 #else
-        public Texture2DArray lightLayerArrayPC;
-        public Texture2DArray lightLayerArrayQuest;
-        public Texture2DArray diffuseArrayPC;
-        public Texture2DArray diffuseArrayQuest;
-        public Texture2DArray normalArrayPC;
-        public Texture2DArray normalArrayQuest;
-        public Texture2DArray metallicArrayPC;
-        public Texture2DArray metallicArrayQuest;
-        public Texture2DArray roughnessArrayPC;
-        public Texture2DArray roughnessArrayQuest;
-        public Texture2DArray emissionArrayPC;
-        public Texture2DArray emissionArrayQuest;
+    public Texture2DArray lightLayerArrayPC;
+    public Texture2DArray lightLayerArrayQuest;
+    public Texture2DArray diffuseArrayPC;
+    public Texture2DArray diffuseArrayQuest;
+    public Texture2DArray normalArrayPC;
+    public Texture2DArray normalArrayQuest;
+    public Texture2DArray metallicArrayPC;
+    public Texture2DArray metallicArrayQuest;
+    public Texture2DArray roughnessArrayPC;
+    public Texture2DArray roughnessArrayQuest;
+    public Texture2DArray emissionArrayPC;
+    public Texture2DArray emissionArrayQuest;
 #endif
 
     [Header("6. Cookies & Reflections")]
@@ -118,8 +119,8 @@ public class LightingManager : UdonSharpBehaviour
 #elif !UNITY_ANDROID && !UNITY_EDITOR
     public CubemapArray reflectionProbeArrayPC;
 #else
-        public CubemapArray reflectionProbeArrayPC;
-        public Texture2DArray reflectionProbeArrayQuest;
+    public CubemapArray reflectionProbeArrayPC;
+    public Texture2DArray reflectionProbeArrayQuest;
 #endif
     [HideInInspector] public Vector4[] reflectionProbeData;
     [HideInInspector] public Vector4[] reflectionProbeHDR;
@@ -128,10 +129,11 @@ public class LightingManager : UdonSharpBehaviour
 
     [Header("7. Shadows")]
     public ShadowAtlasCaster shadowAtlasCaster;
-    [Range(0, MAX_SHADOW_SLOTS)] public int activeShadowSlots = 1;
-    [HideInInspector] public int[] shadowSlotToMerged = new int[MAX_SHADOW_SLOTS];
-    [HideInInspector] public int[] mergedToShadowSlot;
-    [HideInInspector] public int activeShadowChildIndex = -1;
+    [Tooltip("Maximum number of lights with a realtime shadow (closest first). 0 = no shadow. " +
+             "Tiles used: spot 1 (5 if angle > 120°), area 5, point 6; the atlas has 64.")]
+    [Range(0, MAX_LIGHTS)] public int maxShadowLights = MAX_LIGHTS;
+    [HideInInspector] public int[] shadowTileKey;        // atlas tile -> child * 8 + face (-1 = free), read by ShadowAtlasCaster
+    [HideInInspector] public int[] mergedToShadowSlot;   // merged -> first tile of its block (-1 = none)
 
     [Header("8. Animation & Audio")]
     public AudioClip faultAudioClip;
@@ -143,12 +145,30 @@ public class LightingManager : UdonSharpBehaviour
     public float avgShaderUpdatesPerSecond;
     public float avgUdonMsPerFrame;
 
+    [Header("Shadow Debug (Runtime)")]
+    [Tooltip("Lights that currently own at least one allocated shadow tile.")]
+    public int debugShadowLights;
+    [Tooltip("Total active atlas tiles allocated to shadows.")]
+    public int debugShadowTiles;
+    [Tooltip("Active world shadow tiles (spot/area/point faces).")]
+    public int debugShadowWorldTiles;
+    [Tooltip("Active baked player-only shadow tiles.")]
+    public int debugShadowPlayerTiles;
+    [Tooltip("Tiles scheduled for rendering this frame. Unity draws the enabled cameras later in its camera loop.")]
+    public int debugShadowRendersThisFrame;
+    [Tooltip("Number of cameras in the shadow-camera pool.")]
+    public int debugShadowCameraCount;
+    [Tooltip("Measured average number of frames between refreshes of the same tile.")]
+    public float debugShadowAverageRefreshFrames;
+    [Tooltip("Measured refresh frequency per tile, in Hz.")]
+    public float debugShadowRefreshRateHz;
+
     [Header("10. Light Sources (Auto-filled)")]
     public Light[] childLights;
 
     [HideInInspector] public Vector2[] childLightHalfExtents;
     [HideInInspector] public bool[] childLightIsRealtime;
-    [HideInInspector] public Vector3[] childLightBakedColors;
+    [HideInInspector] public Vector3[] childLightBakedColors;   // kept for future use; XYZ no longer uploaded to the shader
     public int[] childLightLayerSlices;
 
     [HideInInspector] public bool[] childLightDiffuseEnabled;
@@ -189,8 +209,15 @@ public class LightingManager : UdonSharpBehaviour
     [HideInInspector] public int[] mergedGroupMask;
     [HideInInspector] public int mergedCount;
     [HideInInspector] public float[] mergedCosInner;
+    [HideInInspector] public float[] mergedRange;       // Light.range in metres, read once at merge time
     [HideInInspector] public bool[] mergedCastShadow;
     [HideInInspector] public float[] _faultIntensity;
+
+    // Live modulation (music / rave): per child, applied on top of the merged light data at every upload.
+    // Works for BAKED and realtime lights, no rebuild needed. Identity = 1 / (0,0,0,0).
+    [HideInInspector] public float[] liveIntensityMul;     // multiplies the light intensity
+    [HideInInspector] public Vector4[] liveColorOverride;  // rgb = colour, w = blend (0 = keep the light's own colour)
+    private bool _liveModActive;
 
     [HideInInspector] public Vector3[] lastLightPositions;
     [HideInInspector] public Quaternion[] lastLightRotations;
@@ -198,21 +225,24 @@ public class LightingManager : UdonSharpBehaviour
     [HideInInspector] public Vector3[] lastLightColors;
     [HideInInspector] public Vector3 lastViewerPos = new Vector3(float.MaxValue, 0, 0);
 
+    // Debug counters (runtime readable, written by SortNearest / BuildMergedGroups)
+    [HideInInspector] public int activeSpecularCount;   // slots using specular in the last upload pass
+
 #if UNITY_EDITOR
-        [Header("11. Debug (Editor only)")]
-        public int currentStaticLights;
-        public int currentDynamicLights;
-        public int currentAnimatedLights;
-        public int currentSpecularsCount;
-        public int sampledLightmapsCount;
-        public int currentSlicesCount;
-        public int currentProbesCount;
-        public bool shaderWasUpdated;
-        public int shaderUpdatesThisFrame;
-        public int totalShaderUpdates;
-        public float shaderUpdatesPerSecond;
-        private float _debugTimer;
-        private int _debugUpdateCount;
+    [Header("11. Debug (Editor only)")]
+    public int currentStaticLights;
+    public int currentDynamicLights;
+    public int currentAnimatedLights;
+    public int currentSpecularsCount;
+    public int sampledLightmapsCount;
+    public int currentSlicesCount;
+    public int currentProbesCount;
+    public bool shaderWasUpdated;
+    public int shaderUpdatesThisFrame;
+    public int totalShaderUpdates;
+    public float shaderUpdatesPerSecond;
+    private float _debugTimer;
+    private int _debugUpdateCount;
 #endif
 
     // Internal state
@@ -222,6 +252,9 @@ public class LightingManager : UdonSharpBehaviour
     private GameObject[] _childObjects;     // avoids l.gameObject on every poll
     private Transform[] _childTransforms;
     private bool[] _childEligible;          // neither directional nor ForceVertex
+    private int[] _childShadowFaces;        // tiles needed for a shadow: spot 1 (wide spot 5), area 5, point 6, baked 1
+    private bool[] _childShadowPlayer;      // baked light: its shadow is the local player only (aimed frustum)
+    private int[] _childShadowSlot;         // child -> first tile of its block (-1 = none), stable across re-sorts
     private float[] _childCosOuter;
     private float[] _childCosInner;
     private AudioSource[] _childAudioSources;
@@ -244,6 +277,10 @@ public class LightingManager : UdonSharpBehaviour
     private int[] _slotShadow = new int[MAX_LIGHTS];        // ... and its shadow slot (part of the slot identity)
     private int _lastFinalCount = -1;
     private int _lastUploadedSlotCount;
+
+    // Shadow tile assignment (scratch)
+    private bool[] _shadowKeep = new bool[MAX_SHADOW_TILES];   // indexed by first tile of a block
+    private bool[] _slotWantsShadow = new bool[MAX_LIGHTS];
 
     // Realtime lights present in a slot, tracked on every pass
     private int _liveCount;
@@ -309,15 +346,25 @@ public class LightingManager : UdonSharpBehaviour
     }
 
 #if !COMPILER_UDONSHARP && UNITY_EDITOR
-        public static event System.Action EditorPreviewRefreshRequested;
+    public static event System.Action EditorPreviewRefreshRequested;
 
-        private void OnValidate()
+    private void OnValidate()
+    {
+        if (childLights == null) return;
+        ValidateChildArrays();
+
+        // Play mode: any inspector edit (fault state, realtime flag, group mask, parameters...) must
+        // trigger a rebuild so the change is visible without restarting. QueuePreviewRefresh only
+        // refreshes the edit-mode preview.
+        if (Application.isPlaying)
         {
-            if (childLights == null) return;
-            ValidateChildArrays();
-            QueuePreviewRefresh();
-            LightingManagerEvents.RaisePreviewRefresh();
+            MarkDirty();
+            ForceRefresh();
         }
+
+        QueuePreviewRefresh();
+        LightingManagerEvents.RaisePreviewRefresh();
+    }
 #endif
 
     void Start()
@@ -333,7 +380,10 @@ public class LightingManager : UdonSharpBehaviour
         _sssEnabledID = VRCShader.PropertyToID("_UdonSSSEnabled");
 
         for (int i = 0; i < MAX_LIGHTS; i++) { _slotMerged[i] = -1; _slotShadow[i] = -1; }
-        for (int i = 0; i < MAX_SHADOW_SLOTS; i++) shadowSlotToMerged[i] = -1;
+
+        // Allocated here (not by a field initializer) so an older serialized length can never survive
+        shadowTileKey = new int[MAX_SHADOW_TILES];
+        for (int i = 0; i < MAX_SHADOW_TILES; i++) shadowTileKey[i] = -1;
 
         UploadStaticGlobals();
 
@@ -346,26 +396,8 @@ public class LightingManager : UdonSharpBehaviour
         _lastRateUpdateTime = Time.realtimeSinceStartup;
 
 #if UNITY_EDITOR
-            LogSetupSummary();
+        LogSetupSummary();
 #endif
-
-        // First shadow caster: the first active light that casts shadows
-        if (activeShadowChildIndex < 0)
-        {
-            for (int i = 0; i < _childCount; i++)
-            {
-                if (_lastEnabledState[i] && childLightCastsShadow[i])
-                {
-                    activeShadowChildIndex = i;
-                    break;
-                }
-            }
-            if (activeShadowChildIndex >= 0)
-            {
-                ForceRefresh();
-                if (shadowAtlasCaster != null) shadowAtlasCaster.UpdateShadowMatrices();
-            }
-        }
     }
 
     // Globals that do not change during the session (sent once)
@@ -406,7 +438,7 @@ public class LightingManager : UdonSharpBehaviour
             VRCShader.SetGlobalVectorArray(VRCShader.PropertyToID("_UdonReflectionProbeHDR"), reflectionProbeHDR);
         VRCShader.SetGlobalFloat(VRCShader.PropertyToID("_UdonReflectionProbeCount"), (float)reflectionProbeCount);
 #if UNITY_EDITOR
-            currentProbesCount = reflectionProbeCount;
+        currentProbesCount = reflectionProbeCount;
 #endif
         VRCShader.SetGlobalFloat(VRCShader.PropertyToID("_UdonReflectionProbeMaxMip"), reflectionProbeMaxMip);
 
@@ -466,16 +498,6 @@ public class LightingManager : UdonSharpBehaviour
                 new Vector4(1f / materialTable.width, 1f / materialTable.height, materialTable.width, materialTable.height));
     }
 
-    private void ClearMeshArrayGlobals()
-    {
-        VRCShader.SetGlobalTexture(VRCShader.PropertyToID("_UdonDiffuseArray"), null);
-        VRCShader.SetGlobalTexture(VRCShader.PropertyToID("_UdonNormalArray"), null);
-        VRCShader.SetGlobalTexture(VRCShader.PropertyToID("_UdonMetallicArray"), null);
-        VRCShader.SetGlobalTexture(VRCShader.PropertyToID("_UdonRoughnessArray"), null);
-        VRCShader.SetGlobalTexture(VRCShader.PropertyToID("_UdonEmissionArray"), null);
-        VRCShader.SetGlobalTexture(VRCShader.PropertyToID("_UdonMaterialTable"), null);
-    }
-
     // Everything computed once per child: references, eligibility, angles, audio, reference state.
     private void CacheChildData()
     {
@@ -484,6 +506,9 @@ public class LightingManager : UdonSharpBehaviour
         _childObjects = new GameObject[n];
         _childTransforms = new Transform[n];
         _childEligible = new bool[n];
+        _childShadowFaces = new int[n];
+        _childShadowPlayer = new bool[n];
+        _childShadowSlot = new int[n];
         _childCosOuter = new float[n];
         _childCosInner = new float[n];
         _childAudioSources = new AudioSource[n];
@@ -498,6 +523,8 @@ public class LightingManager : UdonSharpBehaviour
 
         for (int i = 0; i < n; i++)
         {
+            _childShadowSlot[i] = -1;
+
             Light l = childLights[i];
             if (l == null) continue;
 
@@ -511,6 +538,16 @@ public class LightingManager : UdonSharpBehaviour
             float cosOuter = ComputeCosOuter(l.type, l.spotAngle);
             _childCosOuter[i] = cosOuter;
             _childCosInner[i] = ComputeCosInner(cosOuter);
+
+            // Shadow coverage follows the diffuse: spot cone, area front hemisphere, point full sphere
+            int lightTypeInt = GetLightTypeInt(cosOuter);
+            // Baked light: the lightmap already holds the world shadows; only the local player is added,
+            // with one frustum aimed at the player whatever the light type.
+            _childShadowPlayer[i] = !IsEffectivelyRealtime(i);
+            if (_childShadowPlayer[i]) _childShadowFaces[i] = 1;
+            else if (lightTypeInt == 0) _childShadowFaces[i] = 6;
+            else if (lightTypeInt == 2 || cosOuter < WIDE_SPOT_COS) _childShadowFaces[i] = 5;
+            else _childShadowFaces[i] = 1;
 
             AudioSource src = l.GetComponent<AudioSource>();
             _childAudioSources[i] = src;
@@ -544,6 +581,7 @@ public class LightingManager : UdonSharpBehaviour
         mergedCastShadow = new bool[cap];
         mergedCookieSlice = new int[cap];
         mergedCosInner = new float[cap];
+        mergedRange = new float[cap];
         mergedToShadowSlot = new int[cap];
 
         _lightToMerged = new int[cap];
@@ -569,6 +607,7 @@ public class LightingManager : UdonSharpBehaviour
             mergedCastShadow[i] = false;
             mergedCookieSlice[i] = -1;
             mergedCosInner[i] = -1f;
+            mergedRange[i] = 0f;
             mergedToShadowSlot[i] = -1;
 
             _lightToMerged[i] = -1;
@@ -599,6 +638,10 @@ public class LightingManager : UdonSharpBehaviour
             _panicPhase[i] = Random.Range(0f, Mathf.PI * 2f);
             _brokenSinceToggle[i] = 999f;
         }
+
+        liveIntensityMul = new float[cap];
+        liveColorOverride = new Vector4[cap];
+        for (int i = 0; i < cap; i++) liveIntensityMul[i] = 1f;
     }
 
     // Resizing of the inspector arrays (one overload per type: no generics in U#)
@@ -726,11 +769,11 @@ public class LightingManager : UdonSharpBehaviour
         if (_isReady) PushMeshArrayGlobals();
         if (_localPlayer == null) return;
         // Lights may have changed while the manager was disabled: rebuild everything.
+        // Shadow tiles stay assigned per child: AssignShadowSlots frees the ones that are no longer valid.
         _mergedDirty = true;
         _lastFinalCount = -1;
         _viewerTickTimer = 0f;
         lastViewerPos = new Vector3(float.MaxValue, 0, 0);
-        for (int i = 0; i < MAX_SHADOW_SLOTS; i++) shadowSlotToMerged[i] = -1;
     }
 
     void OnDisable()
@@ -747,6 +790,53 @@ public class LightingManager : UdonSharpBehaviour
         _audioPlayingCount = 0;
     }
 
+    // Live modulation API (used by LightRaveController)
+    // Write liveIntensityMul[child] / liveColorOverride[child], then call PushLiveModulation() once.
+    // Cheap: re-derives the live colour of the sent slots from the merged data and uploads. No rebuild, no sort.
+    public void SetLiveModulationActive(bool active)
+    {
+        if (!_isReady || liveIntensityMul == null) return;
+        if (!active && _liveModActive)
+        {
+            for (int i = 0; i < liveIntensityMul.Length; i++)
+            {
+                liveIntensityMul[i] = 1f;
+                liveColorOverride[i] = Vector4.zero;
+            }
+            UploadLightData();   // flag still set: writes the identity back into the slots
+        }
+        _liveModActive = active;
+    }
+
+    public void PushLiveModulation()
+    {
+        if (!_isReady || !_liveModActive) return;
+        UploadLightData();
+    }
+
+    private void ApplyLiveModulation()
+    {
+        int n = _lastUploadedSlotCount;
+        for (int s = 0; s < n; s++)
+        {
+            int mi = _slotMerged[s];
+            if (mi < 0) continue;
+            int li = _mergedToChild[mi];
+
+            Vector4 c = mergedCol[mi];
+            // Fault animation (if any) already wrote its own intensity for this light: start from it.
+            float inten = (_mergedLastAnimated[mi] >= 0f) ? _mergedLastAnimated[mi] : c.w;
+            inten *= liveIntensityMul[li];
+
+            Vector4 o = liveColorOverride[li];
+            _shaderData[s * SLOT_STRIDE + 2] = new Vector4(
+                Mathf.Lerp(c.x, o.x, o.w),
+                Mathf.Lerp(c.y, o.y, o.w),
+                Mathf.Lerp(c.z, o.z, o.w),
+                inten);
+        }
+    }
+
     // Immediate re-sort (no rebuild): call after a global setting change.
     public void ForceRefresh()
     {
@@ -761,6 +851,16 @@ public class LightingManager : UdonSharpBehaviour
     {
         _mergedDirty = true;
         ForceRefresh();
+    }
+
+    // Runtime fault state change: rebuilds the merge so the new state is picked up immediately
+    // (adds/removes the light from _liveList and _animList as needed).
+    public void SetFaultState(int childIndex, LightFaultState state)
+    {
+        if (childLightFaultState == null) return;
+        if (childIndex < 0 || childIndex >= childLightFaultState.Length) return;
+        childLightFaultState[childIndex] = state;
+        MarkDirty();
     }
 
     private void RefreshRealtimeMergedTransforms()
@@ -789,8 +889,8 @@ public class LightingManager : UdonSharpBehaviour
         float startTime = collectMetrics ? Time.realtimeSinceStartup : 0f;
 
 #if UNITY_EDITOR
-            shaderWasUpdated = false;
-            shaderUpdatesThisFrame = 0;
+        shaderWasUpdated = false;
+        shaderUpdatesThisFrame = 0;
 #endif
         if (!_isReady) return;
 
@@ -832,8 +932,23 @@ public class LightingManager : UdonSharpBehaviour
             }
         }
 
+        // The caster schedules shadow tiles every PostLateUpdate; Unity renders its enabled cameras later.
         if (shadowAtlasCaster != null && shadowAtlasCaster.enabled)
-            shadowAtlasCaster.UpdateShadowMatrices();
+        {
+            shadowAtlasCaster.RenderShadows();
+            debugShadowTiles = shadowAtlasCaster.activeShadowTiles;
+            debugShadowWorldTiles = shadowAtlasCaster.activeWorldShadowTiles;
+            debugShadowPlayerTiles = shadowAtlasCaster.activePlayerShadowTiles;
+            debugShadowRendersThisFrame = shadowAtlasCaster.renderedTilesThisFrame;
+            debugShadowCameraCount = shadowAtlasCaster.cameraPoolCount;
+            debugShadowAverageRefreshFrames = shadowAtlasCaster.averageRefreshIntervalFrames;
+            debugShadowRefreshRateHz = shadowAtlasCaster.measuredRefreshRateHz;
+        }
+        else
+        {
+            debugShadowRendersThisFrame = 0;
+            debugShadowCameraCount = 0;
+        }
 
         if (collectMetrics) UpdateMetrics(startTime, dt);
     }
@@ -853,13 +968,14 @@ public class LightingManager : UdonSharpBehaviour
 
     private void UploadLightData()
     {
+        if (_liveModActive) ApplyLiveModulation();
         VRCShader.SetGlobalVectorArray(_lightDataID, _shaderData);
         _shaderUpdateCounter++;
 #if UNITY_EDITOR
-            shaderWasUpdated = true;
-            shaderUpdatesThisFrame++;
-            totalShaderUpdates++;
-            _debugUpdateCount++;
+        shaderWasUpdated = true;
+        shaderUpdatesThisFrame++;
+        totalShaderUpdates++;
+        _debugUpdateCount++;
 #endif
     }
 
@@ -883,14 +999,14 @@ public class LightingManager : UdonSharpBehaviour
         }
 
 #if UNITY_EDITOR
-            _debugTimer += dt;
-            if (_debugTimer >= 1.0f)
-            {
-                float currentRate = _debugUpdateCount / _debugTimer;
-                shaderUpdatesPerSecond = Mathf.Lerp(shaderUpdatesPerSecond, currentRate, 0.1f);
-                _debugTimer = 0f;
-                _debugUpdateCount = 0;
-            }
+        _debugTimer += dt;
+        if (_debugTimer >= 1.0f)
+        {
+            float currentRate = _debugUpdateCount / _debugTimer;
+            shaderUpdatesPerSecond = Mathf.Lerp(shaderUpdatesPerSecond, currentRate, 0.1f);
+            _debugTimer = 0f;
+            _debugUpdateCount = 0;
+        }
 #endif
     }
 
@@ -926,7 +1042,7 @@ public class LightingManager : UdonSharpBehaviour
             lastViewerPos = viewerPos;
             RebuildSlotMaps(finalCount);
 #if UNITY_EDITOR
-                UpdateEditorStats(finalCount, viewerPos);
+            UpdateEditorStats(finalCount, viewerPos);
 #endif
         }
 
@@ -939,7 +1055,7 @@ public class LightingManager : UdonSharpBehaviour
 
         if (isDirty)
         {
-            AssignShadowSlots();
+            AssignShadowSlots(finalCount);
             FillUploadBuffers(finalCount);
         }
 
@@ -988,7 +1104,6 @@ public class LightingManager : UdonSharpBehaviour
             Color lColor = l.color;
             float intensity = (faultState == LightFaultState.Off) ? 0f : liveIntensity;
             Vector2 half = childLightHalfExtents[li];
-            Vector3 bakedColor = childLightBakedColors[li];
 
             if (isRealtime)
             {
@@ -1005,7 +1120,9 @@ public class LightingManager : UdonSharpBehaviour
             mergedUp[mi] = new Vector4(up.x, up.y, up.z, half.y);
             mergedDir[mi] = new Vector4(fwd.x, fwd.y, fwd.z, _childCosOuter[li]);
             mergedCosInner[mi] = _childCosInner[li];
-            mergedBakedCol[mi] = new Vector4(bakedColor.x, bakedColor.y, bakedColor.z, isRealtime ? 1f : 0f);
+            mergedRange[mi] = l.range;
+            // XYZ of the baked color is no longer read by the shader; only the realtime flag matters.
+            mergedBakedCol[mi] = new Vector4(0f, 0f, 0f, isRealtime ? 1f : 0f);
 
             mergedLayerSlice[mi] = childLightLayerSlices[li];
             mergedDiffuseEnabled[mi] = childLightDiffuseEnabled[li];
@@ -1033,19 +1150,18 @@ public class LightingManager : UdonSharpBehaviour
         }
     }
 
-    // Candidates: baked first (sorted by distance), then realtime (sorted by distance), up to MAX_LIGHTS.
+    // Candidates: baked and realtime are sorted by influence-sphere edge distance and then INTERLEAVED
+    // (closest first, regardless of type), up to MAX_LIGHTS.
+    // Light.range applies to the lit pixel, not to the camera: reaches below add the range to the viewer distance.
     // Distances are computed once and the sorted insertion is done on the fly.
     public int SortNearest(Vector3 viewerPos)
     {
         RefreshRealtimeMergedTransforms();
 
-        float maxDistSq = rangeScale * rangeScale;
-        float specCullDistSq = Sq(specCameraFadeEnd + specCullMargin);
         bool diffuseGloballyOn = _diffuseStaticEnabled || _diffuseRealtimeEnabled;
 
-        float cosHalfFovGeneral = Mathf.Cos(fovCullAngle * 0.5f * Mathf.Deg2Rad);
-        float cosHalfFovSpecular = Mathf.Cos(specularFovCullAngle * 0.5f * Mathf.Deg2Rad);
-        float minDistSqForCone = coneCullMinDistance * coneCullMinDistance;
+        // Same view angle for diffuse and specular
+        float cosHalfFov = Mathf.Cos(fovCullAngle * 0.5f * Mathf.Deg2Rad);
 
         float vx = viewerPos.x, vy = viewerPos.y, vz = viewerPos.z;
         float fx = _viewForward.x, fy = _viewForward.y, fz = _viewForward.z;
@@ -1054,64 +1170,103 @@ public class LightingManager : UdonSharpBehaviour
 
         for (int i = 0; i < mergedCount; i++)
         {
+            if (mergedFaultState[i] == LightFaultState.Off) continue;
+
+            bool isRealtime = IsEffectivelyRealtime(_mergedToChild[i]);
             bool canDiffuse = mergedDiffuseEnabled[i] && diffuseGloballyOn;
-            bool specAllowed = mergedSpecularEnabled[i] && _specularEnabled;
+            bool specAllowed = mergedSpecularEnabled[i] && _specularEnabled
+                               && (_diffuseRealtimeEnabled || !isRealtime);
             if (!canDiffuse && !specAllowed) continue;
 
             Vector4 mp = mergedPos[i];
             float dx = vx - mp.x, dy = vy - mp.y, dz = vz - mp.z;
             float distSq = dx * dx + dy * dy + dz * dz;
-            if (distSq > maxDistSq) continue;
-            if (!canDiffuse && distSq > specCullDistSq) continue;   // specular only: out of camera range
+            float dist = Mathf.Sqrt(distSq);
+            float lightRange = mergedRange[i];
 
-            // Cone culling, only beyond coneCullMinDistance (avoids popping of nearby lights)
-            if (distSq > minDistSqForCone)
+            // Global cap, range included: a big light slightly beyond rangeScale still lights pixels near the viewer
+            if (dist > rangeScale + lightRange) continue;
+
+            // Specular reach from the viewer: triangle inequality.
+            // A specular pixel is within specCameraFadeEnd of the viewer AND within lightRange of the light,
+            // so the light itself can be up to specCameraFadeEnd + lightRange away.
+            float specReach = specCameraFadeEnd + specCullMargin + lightRange;
+            bool withinDiffuse = canDiffuse;   // rangeScale + range already bounds it
+            bool withinSpec = specAllowed && dist <= specReach;
+            if (!withinDiffuse && !withinSpec) continue;
+
+            // Cone culling, only beyond coneCullMinDistance + range (avoids popping of nearby lights)
+            float coneMin = coneCullMinDistance + lightRange;
+            if (dist > coneMin)
             {
-                float dist = Mathf.Sqrt(distSq);
                 float cosAngle = ((mp.x - vx) * fx + (mp.y - vy) * fy + (mp.z - vz) * fz) / dist;
-                if (cosAngle < (canDiffuse ? cosHalfFovGeneral : cosHalfFovSpecular)) continue;
+                if (cosAngle < cosHalfFov) continue;
             }
 
-            // Sorted insertion (stable: at equal distance, merged order is preserved)
-            if (IsEffectivelyRealtime(_mergedToChild[i]))
+            // Sort key: squared distance to the edge of the influence sphere
+            float edge = Mathf.Max(0f, dist - lightRange);
+            float sortKey = edge * edge + 0.01f * distSq;
+
+            // Sorted insertion (stable: at equal key, merged order is preserved)
+            if (isRealtime)
             {
+                if (realtimeCount == MAX_LIGHTS)
+                {
+                    if (sortKey >= _sortRealtimeDist[MAX_LIGHTS - 1]) continue;
+                    realtimeCount--;
+                }
                 int j = realtimeCount - 1;
-                while (j >= 0 && _sortRealtimeDist[j] > distSq)
+                while (j >= 0 && _sortRealtimeDist[j] > sortKey)
                 {
                     _sortRealtime[j + 1] = _sortRealtime[j];
                     _sortRealtimeDist[j + 1] = _sortRealtimeDist[j];
                     j--;
                 }
                 _sortRealtime[j + 1] = i;
-                _sortRealtimeDist[j + 1] = distSq;
+                _sortRealtimeDist[j + 1] = sortKey;
                 realtimeCount++;
             }
             else
             {
+                if (bakedCount == MAX_LIGHTS)
+                {
+                    if (sortKey >= _sortBakedDist[MAX_LIGHTS - 1]) continue;
+                    bakedCount--;
+                }
                 int j = bakedCount - 1;
-                while (j >= 0 && _sortBakedDist[j] > distSq)
+                while (j >= 0 && _sortBakedDist[j] > sortKey)
                 {
                     _sortBaked[j + 1] = _sortBaked[j];
                     _sortBakedDist[j + 1] = _sortBakedDist[j];
                     j--;
                 }
                 _sortBaked[j + 1] = i;
-                _sortBakedDist[j + 1] = distSq;
+                _sortBakedDist[j + 1] = sortKey;
                 bakedCount++;
             }
         }
 
+        // Two-pointer merge: interleave by key, closest first, regardless of type.
+        // At equal key, baked wins (cheaper to render).
         int count = 0;
-        for (int i = 0; i < bakedCount && count < MAX_LIGHTS; i++)
+        int bi = 0, ri = 0;
+        while (count < MAX_LIGHTS && (bi < bakedCount || ri < realtimeCount))
         {
-            _indices[count] = _sortBaked[i];
-            count++;
+            if (bi < bakedCount && (ri >= realtimeCount || _sortBakedDist[bi] <= _sortRealtimeDist[ri]))
+                _indices[count++] = _sortBaked[bi++];
+            else
+                _indices[count++] = _sortRealtime[ri++];
         }
-        for (int i = 0; i < realtimeCount && count < MAX_LIGHTS; i++)
+
+        // Debug: how many of the slots that made it are actually using specular
+        int specSlots = 0;
+        if (_specularEnabled)
         {
-            _indices[count] = _sortRealtime[i];
-            count++;
+            for (int i = 0; i < count; i++)
+                if (mergedSpecularEnabled[_indices[i]]) specSlots++;
         }
+        activeSpecularCount = specSlots;
+
         return count;
     }
 
@@ -1137,14 +1292,23 @@ public class LightingManager : UdonSharpBehaviour
         }
     }
 
-    public void SetShadowCasterLight(int childLightIndex)
+    // Shadows
+    // Turns the realtime shadow of a light on/off at runtime (only spot lights cast one).
+    public void SetLightCastsShadow(int childIndex, bool castsShadow)
     {
-        if (childLightIndex == activeShadowChildIndex) return;
-        activeShadowChildIndex = childLightIndex;
-        ForceRefresh();
+        if (childLightCastsShadow == null || childIndex < 0 || childIndex >= childLightCastsShadow.Length) return;
+        if (childLightCastsShadow[childIndex] == castsShadow) return;
+        childLightCastsShadow[childIndex] = castsShadow;
+        MarkDirty();
     }
 
-    // Handy if the pickup script does not know its own index
+    // Kept for existing callers (pickups): enables the shadow of this light, the others keep theirs.
+    // Spot, area and point lights can all cast a shadow.
+    public void SetShadowCasterLight(int childLightIndex)
+    {
+        SetLightCastsShadow(childLightIndex, true);
+    }
+
     public void SetShadowCasterLightByLight(Light targetLight)
     {
         if (childLights == null) return;
@@ -1152,38 +1316,107 @@ public class LightingManager : UdonSharpBehaviour
         {
             if (childLights[i] == targetLight)
             {
-                SetShadowCasterLight(i);
+                SetLightCastsShadow(i, true);
                 return;
             }
         }
     }
 
-    private void AssignShadowSlots()
+    // Baked lights with castsShadow get one tile: the local player's shadow only (see ShadowAtlasCaster).
+    // Each shadowed light present in a slot owns a contiguous block of atlas tiles, sized to what its diffuse covers:
+    // spot = 1 frustum (cone), wide spot (> 120°) and area = 5 cube faces (front hemisphere), point = 6 cube faces.
+    // A light keeps its block while it stays in a slot (no re-render when slots are reordered); new lights take
+    // the first free run of tiles, closest first. shadowTileKey[tile] = child * 8 + face, read by ShadowAtlasCaster.
+    private void AssignShadowSlots(int finalCount)
     {
-        for (int s = 0; s < MAX_SHADOW_SLOTS; s++) shadowSlotToMerged[s] = -1;
         for (int i = 0; i < mergedCount; i++) mergedToShadowSlot[i] = -1;
+        for (int s = 0; s < MAX_SHADOW_TILES; s++) _shadowKeep[s] = false;
 
-        if (activeShadowChildIndex < 0 || _lightToMerged == null || activeShadowChildIndex >= _lightToMerged.Length)
-            return;
+        int maxLights = Mathf.Clamp(maxShadowLights, 0, MAX_LIGHTS);
+        int wanted = 0;
 
-        int mi = _lightToMerged[activeShadowChildIndex];
-        if (mi < 0) return;                                          // light disabled / not merged
-        if (!mergedCastShadow[mi]) return;                           // Shadow Type = None
-        if (mergedFaultState[mi] == LightFaultState.Off) return;
+        // 1. Which slots want a shadow; their current block is kept
+        for (int i = 0; i < finalCount; i++)
+        {
+            int mi = _indices[i];
+            int li = _mergedToChild[mi];
+            bool wants = wanted < maxLights
+                         && mergedCastShadow[mi]
+                         && mergedFaultState[mi] != LightFaultState.Off;
+            _slotWantsShadow[i] = wants;
+            if (!wants) continue;
+            wanted++;
 
-        shadowSlotToMerged[0] = mi;
-        mergedToShadowSlot[mi] = 0;
+            int start = _childShadowSlot[li];
+            if (start >= 0) _shadowKeep[start] = true;
+        }
+
+        // 2. Free the blocks whose light left
+        for (int s = 0; s < MAX_SHADOW_TILES; s++)
+        {
+            int key = shadowTileKey[s];
+            if (key < 0) continue;
+            int li = key >> 3;
+            int start = _childShadowSlot[li];
+            if (start >= 0 && _shadowKeep[start]) continue;
+            shadowTileKey[s] = -1;
+            _childShadowSlot[li] = -1;
+        }
+
+        // 3. Give a free block to the new ones (slots are sorted by distance: closest first)
+        for (int i = 0; i < finalCount; i++)
+        {
+            if (!_slotWantsShadow[i]) continue;
+            int mi = _indices[i];
+            int li = _mergedToChild[mi];
+
+            int start = _childShadowSlot[li];
+            if (start < 0)
+            {
+                int n = _childShadowFaces[li];
+                start = FindFreeTileRun(n);
+                if (start < 0) continue;   // atlas full: no shadow for this light
+                for (int f = 0; f < n; f++)
+                    shadowTileKey[start + f] = li * 8 + (_childShadowPlayer[li] ? SHADOW_FACE_PLAYER
+                                                        : (n == 1 ? SHADOW_FACE_SPOT : f));
+                _childShadowSlot[li] = start;
+            }
+            mergedToShadowSlot[mi] = start;
+        }
+
+        UpdateShadowAssignmentDebug();
     }
 
-    // Which transform should the component that renders the shadow cameras use for this slot? (null = free slot)
-    public Transform GetShadowSlotTransform(int slot)
+    private void UpdateShadowAssignmentDebug()
     {
-        if (slot < 0 || slot >= MAX_SHADOW_SLOTS) return null;
-        int mi = shadowSlotToMerged[slot];
-        if (mi < 0) return null;
-        int li = _mergedToChild[mi];
-        if (li < 0 || li >= _childCount) return null;
-        return _childTransforms[li];
+        debugShadowLights = 0;
+        for (int i = 0; i < mergedCount; i++)
+            if (mergedToShadowSlot[i] >= 0) debugShadowLights++;
+
+        debugShadowTiles = 0;
+        debugShadowWorldTiles = 0;
+        debugShadowPlayerTiles = 0;
+        for (int s = 0; s < MAX_SHADOW_TILES; s++)
+        {
+            int key = shadowTileKey[s];
+            if (key < 0) continue;
+            debugShadowTiles++;
+            if ((key & 7) == SHADOW_FACE_PLAYER) debugShadowPlayerTiles++;
+            else debugShadowWorldTiles++;
+        }
+    }
+
+    // First index of n consecutive free tiles, -1 if none.
+    private int FindFreeTileRun(int n)
+    {
+        int run = 0;
+        for (int s = 0; s < MAX_SHADOW_TILES; s++)
+        {
+            if (shadowTileKey[s] >= 0) { run = 0; continue; }
+            run++;
+            if (run == n) return s - n + 1;
+        }
+        return -1;
     }
 
     // Only rewrites slots whose content has changed. A slot's identity = (merged, shadow slot):
@@ -1213,7 +1446,9 @@ public class LightingManager : UdonSharpBehaviour
                 mergedSpecularEnabled[idx] ? 1f : 0f,
                 (float)mergedGroupMask[idx]);
             _shaderData[b + 7] = new Vector4(
-                (float)mergedCookieSlice[idx], (float)shadowSlot, (float)GetLightTypeInt(dir.w), mergedCosInner[idx]);
+                (float)mergedCookieSlice[idx], (float)shadowSlot,
+                (float)(GetLightTypeInt(dir.w) + 4 * Mathf.RoundToInt(mergedRange[idx] * RANGE_STEPS_PER_METER)),
+                mergedCosInner[idx]);
 
             _slotMerged[i] = idx;
             _slotShadow[i] = shadowSlot;
@@ -1551,6 +1786,8 @@ public class LightingManager : UdonSharpBehaviour
         Vector4 c = mergedCol[mi];
         _shaderData[si * SLOT_STRIDE + 2] = c;
         _mergedLastAnimated[mi] = c.w;
+
+        UploadLightData();
     }
 
     // Utilities
@@ -1605,8 +1842,6 @@ public class LightingManager : UdonSharpBehaviour
     {
         _specularEnabled = enabled;
         _shaderData[0] = new Vector4(_shaderData[0].x, _shaderData[0].y, _shaderData[0].z, enabled ? 1f : 0f);
-        UploadLightData();
-        // Both ways: turning specular off frees the slots of lights that were only there for it
         ForceRefresh();
     }
 
@@ -1648,9 +1883,10 @@ public class LightingManager : UdonSharpBehaviour
             shadowAtlasCaster.enabled = enabled;
     }
 
+    // Maximum number of shadowed lights (0 = none). Name kept for existing callers.
     public void SetActiveShadowSlots(int count)
     {
-        activeShadowSlots = Mathf.Clamp(count, 0, MAX_SHADOW_SLOTS);
+        maxShadowLights = Mathf.Clamp(count, 0, MAX_LIGHTS);
         ForceRefresh();
     }
 
@@ -1664,306 +1900,325 @@ public class LightingManager : UdonSharpBehaviour
 
     // Debug (editor only)
 #if UNITY_EDITOR
-        // Configuration summary at Start. Spots the classic causes of a black scene: no Light Layer Array
-        // for the current platform (UNITY_ANDROID is defined in the editor when the build target is Android),
-        // baked lights without a lightmap slice, missing references, no lights.
-        private void LogSetupSummary()
-        {
+    // Configuration summary at Start. Spots the classic causes of a black scene: no Light Layer Array
+    // for the current platform (UNITY_ANDROID is defined in the editor when the build target is Android),
+    // baked lights without a lightmap slice, missing references, no lights.
+    private void LogSetupSummary()
+    {
 #if UNITY_ANDROID
             bool layerArrayOk = lightLayerArrayQuest != null;
             string platform = "Quest/Android";
 #else
-            bool layerArrayOk = lightLayerArrayPC != null;
-            string platform = "PC";
+        bool layerArrayOk = lightLayerArrayPC != null;
+        string platform = "PC";
 #endif
-            int realtime = 0, baked = 0, bakedNoSlice = 0, missing = 0;
-            for (int i = 0; i < _childCount; i++)
-            {
-                if (!_childValid[i]) { missing++; continue; }
-                if (IsEffectivelyRealtime(i))
-                {
-                    realtime++;
-                }
-                else
-                {
-                    baked++;
-                    if (childLightLayerSlices[i] < 0) bakedNoSlice++;
-                }
-            }
-
-            Debug.Log("[LightingManager] " + _childCount + " lights (" + realtime + " realtime, " + baked
-                      + " baked) - Light Layer Array " + platform + " : " + (layerArrayOk ? "OK" : "MISSING"));
-            Debug.Log("[LightingManager] " + reflectionProbeCount + " reflection probe(s) sent to the shader.");
-            if (reflectionProbeCount == 0)
-                Debug.LogWarning("[LightingManager] No reflection probe sent to the shader: reflections will be black.");
-            if (_forceAllLightsRealtime)
-                Debug.LogWarning("[LightingManager] No Light Layer Array for " + platform
-                                 + ": all lights are treated as realtime until the next bake.");
-
-            if (_childCount == 0)
-                Debug.LogWarning("[LightingManager] childLights is empty: no light will be sent to the shader (black scene).");
-            if (!layerArrayOk && baked > 0)
-                Debug.LogWarning("[LightingManager] No Light Layer Array for " + platform
-                                 + ": baked diffuse is disabled, only realtime lights illuminate.");
-            if (bakedNoSlice > 0)
-                Debug.LogWarning("[LightingManager] " + bakedNoSlice
-                                 + " baked light(s) without a lightmap slice (-1): no diffuse for them.");
-            if (missing > 0)
-                Debug.LogWarning("[LightingManager] " + missing + " missing reference(s) in childLights.");
-        }
-
-        private void UpdateEditorStats(int finalCount, Vector3 viewerPos)
+        int realtime = 0, baked = 0, bakedNoSlice = 0, missing = 0;
+        for (int i = 0; i < _childCount; i++)
         {
-            int dynCount = 0, statCount = 0, animCount = 0, specCount = 0, sliceCount = 0, sliceMask = 0;
-            float specCullDistSq = Sq(specCameraFadeEnd + specCullMargin);
-
-            for (int i = 0; i < finalCount; i++)
+            if (!_childValid[i]) { missing++; continue; }
+            if (IsEffectivelyRealtime(i))
             {
-                int mi = _indices[i];
-                if (mergedBakedCol[mi].w > 0.5f) dynCount++; else statCount++;
-
-                LightFaultState fs = mergedFaultState[mi];
-                if (fs == LightFaultState.Broken || fs == LightFaultState.Panic) animCount++;
-
-                Vector4 mp = mergedPos[mi];
-                float dx = viewerPos.x - mp.x, dy = viewerPos.y - mp.y, dz = viewerPos.z - mp.z;
-                if (mergedSpecularEnabled[mi] && _specularEnabled && dx * dx + dy * dy + dz * dz <= specCullDistSq) specCount++;
-
-                int sl = mergedLayerSlice[mi];
-                if (sl >= 0 && sl < 32) { sliceCount++; sliceMask |= (1 << sl); }
+                realtime++;
             }
-
-            currentStaticLights = statCount;
-            currentDynamicLights = dynCount;
-            currentAnimatedLights = animCount;
-            currentSpecularsCount = specCount;
-            currentSlicesCount = sliceCount;
-            sampledLightmapsCount = CountBits(sliceMask);
+            else
+            {
+                baked++;
+                if (childLightLayerSlices[i] < 0) bakedNoSlice++;
+            }
         }
 
-        private static int CountBits(int v) { int c = 0; while (v != 0) { v &= (v - 1); c++; } return c; }
+        Debug.Log("[LightingManager] " + _childCount + " lights (" + realtime + " realtime, " + baked
+                  + " baked) - Light Layer Array " + platform + " : " + (layerArrayOk ? "OK" : "MISSING"));
+        Debug.Log("[LightingManager] " + reflectionProbeCount + " reflection probe(s) sent to the shader.");
+        if (reflectionProbeCount == 0)
+            Debug.LogWarning("[LightingManager] No reflection probe sent to the shader: reflections will be black.");
+        if (_forceAllLightsRealtime)
+            Debug.LogWarning("[LightingManager] No Light Layer Array for " + platform
+                             + ": all lights are treated as realtime until the next bake.");
+
+        if (_childCount == 0)
+            Debug.LogWarning("[LightingManager] childLights is empty: no light will be sent to the shader (black scene).");
+        if (!layerArrayOk && baked > 0)
+            Debug.LogWarning("[LightingManager] No Light Layer Array for " + platform
+                             + ": baked diffuse is disabled, only realtime lights illuminate.");
+        if (bakedNoSlice > 0)
+            Debug.LogWarning("[LightingManager] " + bakedNoSlice
+                             + " baked light(s) without a lightmap slice (-1): no diffuse for them.");
+        if (missing > 0)
+            Debug.LogWarning("[LightingManager] " + missing + " missing reference(s) in childLights.");
+    }
+
+    private void UpdateEditorStats(int finalCount, Vector3 viewerPos)
+    {
+        int dynCount = 0, statCount = 0, animCount = 0, specCount = 0, sliceCount = 0, sliceMask = 0;
+
+        for (int i = 0; i < finalCount; i++)
+        {
+            int mi = _indices[i];
+            if (mergedBakedCol[mi].w > 0.5f) dynCount++; else statCount++;
+
+            LightFaultState fs = mergedFaultState[mi];
+            if (fs == LightFaultState.Broken || fs == LightFaultState.Panic) animCount++;
+
+            // Same specular-reach rule as SortNearest: within specCameraFadeEnd of the viewer AND
+            // within lightRange of the light, so the light itself can be up to specCameraFadeEnd + lightRange away.
+            Vector4 mp = mergedPos[mi];
+            float dx = viewerPos.x - mp.x, dy = viewerPos.y - mp.y, dz = viewerPos.z - mp.z;
+            float specReach = specCameraFadeEnd + specCullMargin + mergedRange[mi];
+            if (mergedSpecularEnabled[mi] && _specularEnabled && dx * dx + dy * dy + dz * dz <= specReach * specReach) specCount++;
+
+            int sl = mergedLayerSlice[mi];
+            if (sl >= 0 && sl < 32) { sliceCount++; sliceMask |= (1 << sl); }
+        }
+
+        currentStaticLights = statCount;
+        currentDynamicLights = dynCount;
+        currentAnimatedLights = animCount;
+        currentSpecularsCount = specCount;
+        currentSlicesCount = sliceCount;
+        sampledLightmapsCount = CountBits(sliceMask);
+    }
+
+    private static int CountBits(int v) { int c = 0; while (v != 0) { v &= (v - 1); c++; } return c; }
 #endif
 
 #if !COMPILER_UDONSHARP && UNITY_EDITOR
-        // Edit-mode preview (C# only: never compiled by U#)
-        // Outside Play mode, the Udon program does not run: nobody sends _UdonLightData or the globals to the shader,
-        // which reads zeros (loopCount = 0, toggles at 0) and renders black. They are therefore pushed here, from OnValidate
-        // (called on scene load, on exiting Play mode and on every manager change), from the LightInspector
-        // and from the component's context menu.
-        // Everything goes through private static buffers: no serialized field of the manager is modified.
-        // Simplified preview: no cone culling, no fault animation, no shadow map.
-        private static readonly Vector4[] _previewData = new Vector4[MAX_LIGHTS * SLOT_STRIDE + 1];
-        private static bool _previewQueued;
-        private static bool _previewWarnedLayerMissing;
+    // Edit-mode preview (C# only: never compiled by U#)
+    // Outside Play mode, the Udon program does not run: nobody sends _UdonLightData or the globals to the shader,
+    // which reads zeros (loopCount = 0, toggles at 0) and renders black. They are therefore pushed here, from OnValidate
+    // (called on scene load, on exiting Play mode and on every manager change), from the LightInspector
+    // and from the component's context menu.
+    // Everything goes through private static buffers: no serialized field of the manager is modified.
+    // Simplified preview: no cone culling, no fault animation, no shadow map.
+    private static readonly Vector4[] _previewData = new Vector4[MAX_LIGHTS * SLOT_STRIDE + 1];
+    private static bool _previewQueued;
+    private static bool _previewWarnedLayerMissing;
 
-        // Deferred to the end of the editor frame (on scene load, other objects are not necessarily
-        // ready during OnValidate) and deduplicated.
-        public void QueuePreviewRefresh()
+    // Deferred to the end of the editor frame (on scene load, other objects are not necessarily
+    // ready during OnValidate) and deduplicated.
+    public void QueuePreviewRefresh()
+    {
+        if (Application.isPlaying || _previewQueued || !gameObject.scene.IsValid()) return;
+        _previewQueued = true;
+        UnityEditor.EditorApplication.delayCall += () =>
         {
-            if (Application.isPlaying || _previewQueued || !gameObject.scene.IsValid()) return;
-            _previewQueued = true;
-            UnityEditor.EditorApplication.delayCall += () =>
-            {
-                _previewQueued = false;
-                if (this != null && !Application.isPlaying) PushPreview();
-            };
-        }
+            _previewQueued = false;
+            if (this != null && !Application.isPlaying) PushPreview();
+        };
+    }
 
-        [ContextMenu("Refresh edit-mode lighting preview")]
-        public void RefreshPreviewNow()
-        {
-            if (!Application.isPlaying) PushPreview();
-        }
+    [ContextMenu("Refresh edit-mode lighting preview")]
+    public void RefreshPreviewNow()
+    {
+        if (!Application.isPlaying) PushPreview();
+    }
 
-        private void PushPreview()
-        {
-            if (childLights == null) return;
+    private void PushPreview()
+    {
+        if (childLights == null) return;
 
-            ApplyPreviewGlobals();
+        ApplyPreviewGlobals();
 
-            if (isActiveAndEnabled)
-                BuildPreviewData(PreviewViewerPosition(), _previewData, !HasPlatformLightLayerArray());
-            else
-                _previewData[0] = new Vector4(0f, 0f, 1f, 1f);   // manager disabled: no lights, as in play mode
+        if (isActiveAndEnabled)
+            BuildPreviewData(PreviewViewerPosition(), _previewData, !HasPlatformLightLayerArray());
+        else
+            _previewData[0] = new Vector4(0f, 0f, 1f, 1f);   // manager disabled: no lights, as in play mode
 
-            Shader.SetGlobalVectorArray("_UdonLightData", _previewData);
-            UnityEditorInternal.InternalEditorUtility.RepaintAllViews();
-        }
+        Shader.SetGlobalVectorArray("_UdonLightData", _previewData);
+        UnityEditorInternal.InternalEditorUtility.RepaintAllViews();
+    }
 
-        private Vector3 PreviewViewerPosition()
-        {
-            UnityEditor.SceneView view = UnityEditor.SceneView.lastActiveSceneView;
-            if (view != null && view.camera != null) return view.camera.transform.position;
-            if (Camera.main != null) return Camera.main.transform.position;
-            return transform.position;
-        }
+    private Vector3 PreviewViewerPosition()
+    {
+        UnityEditor.SceneView view = UnityEditor.SceneView.lastActiveSceneView;
+        if (view != null && view.camera != null) return view.camera.transform.position;
+        if (Camera.main != null) return Camera.main.transform.position;
+        return transform.position;
+    }
 
-        // Same names and default values as UploadStaticGlobals + the initial state of the toggles.
-        private void ApplyPreviewGlobals()
-        {
+    // Same names and default values as UploadStaticGlobals + the initial state of the toggles.
+    private void ApplyPreviewGlobals()
+    {
 #if UNITY_ANDROID
             Texture2DArray layerArray = lightLayerArrayQuest;
             Texture reflectionArray = reflectionProbeArrayQuest;
             string platform = "Quest/Android";
 #else
-            Texture2DArray layerArray = lightLayerArrayPC;
-            Texture reflectionArray = reflectionProbeArrayPC;
-            string platform = "PC";
+        Texture2DArray layerArray = lightLayerArrayPC;
+        Texture reflectionArray = reflectionProbeArrayPC;
+        string platform = "PC";
 #endif
-            bool layerMissing = layerArray == null;
-            if (layerMissing != _previewWarnedLayerMissing)
-            {
-                _previewWarnedLayerMissing = layerMissing;
-                if (layerMissing)
-                    Debug.LogWarning("[LightingManager] Edit mode preview: no Light Layer Array for " + platform
-                                     + ", baked diffuse will stay black.");
-            }
-
-            Shader.SetGlobalTexture("_UdonLightmapArray", layerArray);
-            if (layerArray != null)
-                Shader.SetGlobalVector("_UdonLightmapArray_TexelSize",
-                    new Vector4(1f / layerArray.width, 1f / layerArray.height, layerArray.width, layerArray.height));
-            Shader.SetGlobalFloat("_UdonLightmapArrayValid", layerArray != null ? 1f : 0f);
-            Shader.SetGlobalFloat("_UdonLightmapSliceOffset", (float)lightmapGroupCount);
-
-            Shader.SetGlobalTexture("_UdonCookieArray", cookieArray);
-            Shader.SetGlobalFloat("_UdonCookieArrayValid", cookieArray != null ? 1f : 0f);
-
-            Shader.SetGlobalTexture("_UdonReflectionProbeArray", reflectionArray);
-            Shader.SetGlobalFloat("_UdonReflectionArrayValid", reflectionArray != null ? 1f : 0f);
-            if (reflectionProbeData != null && reflectionProbeData.Length > 0)
-                Shader.SetGlobalVectorArray("_UdonReflectionProbeData", reflectionProbeData);
-            if (reflectionProbeHDR != null && reflectionProbeHDR.Length > 0)
-                Shader.SetGlobalVectorArray("_UdonReflectionProbeHDR", reflectionProbeHDR);
-            Shader.SetGlobalFloat("_UdonReflectionProbeCount", (float)reflectionProbeCount);
-            Shader.SetGlobalFloat("_UdonReflectionProbeMaxMip", reflectionProbeMaxMip);
-
-            Shader.SetGlobalFloat("_UdonLODDistanceNear", lodDistanceNear);
-            Shader.SetGlobalFloat("_UdonLODDistanceFar", lodDistanceFar);
-            Shader.SetGlobalFloat("_UdonLODMaxMip", lodAtFar);
-            Shader.SetGlobalFloat("_UdonSpecCameraFadeEnd", specCameraFadeEnd);
-            Shader.SetGlobalFloat("_UdonDiffuseStaticEnabled", _diffuseStaticEnabled ? 1f : 0f);
-            Shader.SetGlobalFloat("_UdonDiffuseRealtimeEnabled", _diffuseRealtimeEnabled ? 1f : 0f);
-            Shader.SetGlobalFloat("_UdonDirectionalEnabled", _directionalEnabled ? 1f : 0f);
-            Shader.SetGlobalFloat("_UdonSSSEnabled", _sssEnabled ? 1f : 0f);
-            Shader.SetGlobalFloat("_UdonRealtimeShadowsEnabled", _realtimeShadowsEnabled ? 1f : 0f);
+        bool layerMissing = layerArray == null;
+        if (layerMissing != _previewWarnedLayerMissing)
+        {
+            _previewWarnedLayerMissing = layerMissing;
+            if (layerMissing)
+                Debug.LogWarning("[LightingManager] Edit mode preview: no Light Layer Array for " + platform
+                                 + ", baked diffuse will stay black.");
         }
 
-        private bool HasPlatformLightLayerArray()
-        {
+        Shader.SetGlobalTexture("_UdonLightmapArray", layerArray);
+        if (layerArray != null)
+            Shader.SetGlobalVector("_UdonLightmapArray_TexelSize",
+                new Vector4(1f / layerArray.width, 1f / layerArray.height, layerArray.width, layerArray.height));
+        Shader.SetGlobalFloat("_UdonLightmapArrayValid", layerArray != null ? 1f : 0f);
+        Shader.SetGlobalFloat("_UdonLightmapSliceOffset", (float)lightmapGroupCount);
+
+        Shader.SetGlobalTexture("_UdonCookieArray", cookieArray);
+        Shader.SetGlobalFloat("_UdonCookieArrayValid", cookieArray != null ? 1f : 0f);
+
+        Shader.SetGlobalTexture("_UdonReflectionProbeArray", reflectionArray);
+        Shader.SetGlobalFloat("_UdonReflectionArrayValid", reflectionArray != null ? 1f : 0f);
+        if (reflectionProbeData != null && reflectionProbeData.Length > 0)
+            Shader.SetGlobalVectorArray("_UdonReflectionProbeData", reflectionProbeData);
+        if (reflectionProbeHDR != null && reflectionProbeHDR.Length > 0)
+            Shader.SetGlobalVectorArray("_UdonReflectionProbeHDR", reflectionProbeHDR);
+        Shader.SetGlobalFloat("_UdonReflectionProbeCount", (float)reflectionProbeCount);
+        Shader.SetGlobalFloat("_UdonReflectionProbeMaxMip", reflectionProbeMaxMip);
+
+        Shader.SetGlobalFloat("_UdonLODDistanceNear", lodDistanceNear);
+        Shader.SetGlobalFloat("_UdonLODDistanceFar", lodDistanceFar);
+        Shader.SetGlobalFloat("_UdonLODMaxMip", lodAtFar);
+        Shader.SetGlobalFloat("_UdonSpecCameraFadeEnd", specCameraFadeEnd);
+        Shader.SetGlobalFloat("_UdonDiffuseStaticEnabled", _diffuseStaticEnabled ? 1f : 0f);
+        Shader.SetGlobalFloat("_UdonDiffuseRealtimeEnabled", _diffuseRealtimeEnabled ? 1f : 0f);
+        Shader.SetGlobalFloat("_UdonDirectionalEnabled", _directionalEnabled ? 1f : 0f);
+        Shader.SetGlobalFloat("_UdonSSSEnabled", _sssEnabled ? 1f : 0f);
+        Shader.SetGlobalFloat("_UdonRealtimeShadowsEnabled", _realtimeShadowsEnabled ? 1f : 0f);
+    }
+
+    private bool HasPlatformLightLayerArray()
+    {
 #if UNITY_ANDROID
             return lightLayerArrayQuest != null;
 #else
-            return lightLayerArrayPC != null;
+        return lightLayerArrayPC != null;
 #endif
-        }
+    }
 
-        // Same layout and sorting rules as BuildMergedGroups / SortNearest / FillUploadBuffers.
-        // Eligible: active, neither directional nor "Not Important", diffuse or specular enabled, within rangeScale.
-        // Order: baked first (by distance), then realtime (by distance), up to MAX_LIGHTS.
-        private int BuildPreviewData(Vector3 viewer, Vector4[] dest, bool forceAllRealtime)
+    // Same layout and sorting rules as BuildMergedGroups / SortNearest / FillUploadBuffers.
+    // Eligible: active, neither directional nor "Not Important", diffuse or specular enabled, within rangeScale + range.
+    // Order: closest influence-sphere edge first, regardless of type (interleaved), up to MAX_LIGHTS.
+    private int BuildPreviewData(Vector3 viewer, Vector4[] dest, bool forceAllRealtime)
+    {
+        int n = childLights.Length;
+        int[] bakedIdx = new int[n];
+        float[] bakedDist = new float[n];
+        int[] realtimeIdx = new int[n];
+        float[] realtimeDist = new float[n];
+        int bakedCount = 0, realtimeCount = 0;
+
+        for (int li = 0; li < n; li++)
         {
-            int n = childLights.Length;
-            int[] bakedIdx = new int[n];
-            float[] bakedDist = new float[n];
-            int[] realtimeIdx = new int[n];
-            float[] realtimeDist = new float[n];
-            float maxDistSq = rangeScale * rangeScale;
-            int bakedCount = 0, realtimeCount = 0;
+            if (PreviewAt(childLightFaultState, li, LightFaultState.Normal) == LightFaultState.Off) continue;
 
-            for (int li = 0; li < n; li++)
+            Light l = childLights[li];
+            if (l == null || !l.enabled || !l.gameObject.activeInHierarchy) continue;
+            if (l.type == LightType.Directional || l.renderMode == LightRenderMode.ForceVertex) continue;
+            if (!PreviewAt(childLightDiffuseEnabled, li, true) && !PreviewAt(childLightSpecularDistance, li, true)) continue;
+
+            Vector3 p = l.transform.position;
+            float dx = viewer.x - p.x, dy = viewer.y - p.y, dz = viewer.z - p.z;
+            float distSq = dx * dx + dy * dy + dz * dz;
+            float dist = Mathf.Sqrt(distSq);
+            float range = l.range;
+            if (dist > rangeScale + range) continue;
+
+            float edge = Mathf.Max(0f, dist - range);
+            float sortKey = edge * edge + 0.01f * distSq;
+
+            // stable sorted insertion, as in SortNearest
+            if (forceAllRealtime || PreviewAt(childLightIsRealtime, li, true))
             {
-                Light l = childLights[li];
-                if (l == null || !l.enabled || !l.gameObject.activeInHierarchy) continue;
-                if (l.type == LightType.Directional || l.renderMode == LightRenderMode.ForceVertex) continue;
-                if (!PreviewAt(childLightDiffuseEnabled, li, true) && !PreviewAt(childLightSpecularDistance, li, true)) continue;
-
-                Vector3 p = l.transform.position;
-                float dx = viewer.x - p.x, dy = viewer.y - p.y, dz = viewer.z - p.z;
-                float distSq = dx * dx + dy * dy + dz * dz;
-                if (distSq > maxDistSq) continue;
-
-                // stable sorted insertion, as in SortNearest
-                if (forceAllRealtime || PreviewAt(childLightIsRealtime, li, true))
+                int j = realtimeCount - 1;
+                while (j >= 0 && realtimeDist[j] > sortKey)
                 {
-                    int j = realtimeCount - 1;
-                    while (j >= 0 && realtimeDist[j] > distSq)
-                    {
-                        realtimeIdx[j + 1] = realtimeIdx[j];
-                        realtimeDist[j + 1] = realtimeDist[j];
-                        j--;
-                    }
-                    realtimeIdx[j + 1] = li;
-                    realtimeDist[j + 1] = distSq;
-                    realtimeCount++;
+                    realtimeIdx[j + 1] = realtimeIdx[j];
+                    realtimeDist[j + 1] = realtimeDist[j];
+                    j--;
                 }
-                else
+                realtimeIdx[j + 1] = li;
+                realtimeDist[j + 1] = sortKey;
+                realtimeCount++;
+            }
+            else
+            {
+                int j = bakedCount - 1;
+                while (j >= 0 && bakedDist[j] > sortKey)
                 {
-                    int j = bakedCount - 1;
-                    while (j >= 0 && bakedDist[j] > distSq)
-                    {
-                        bakedIdx[j + 1] = bakedIdx[j];
-                        bakedDist[j + 1] = bakedDist[j];
-                        j--;
-                    }
-                    bakedIdx[j + 1] = li;
-                    bakedDist[j + 1] = distSq;
-                    bakedCount++;
+                    bakedIdx[j + 1] = bakedIdx[j];
+                    bakedDist[j + 1] = bakedDist[j];
+                    j--;
                 }
+                bakedIdx[j + 1] = li;
+                bakedDist[j + 1] = sortKey;
+                bakedCount++;
             }
-
-            int count = Mathf.Min(bakedCount + realtimeCount, MAX_LIGHTS);
-            dest[0] = new Vector4((float)count, 0f, 1f, 1f);   // light count, -, reflections on, specular on
-
-            for (int slot = 0; slot < count; slot++)
-            {
-                int li = slot < bakedCount ? bakedIdx[slot] : realtimeIdx[slot - bakedCount];
-                WritePreviewSlot(childLights[li], li, dest, 1 + slot * SLOT_STRIDE, forceAllRealtime);
-            }
-
-            for (int slot = count; slot < MAX_LIGHTS; slot++)
-            {
-                int b = 1 + slot * SLOT_STRIDE;
-                for (int k = 0; k < 6; k++) dest[b + k] = Vector4.zero;
-                dest[b + 6] = new Vector4(-1f, 0f, 0f, 0f);
-                dest[b + 7] = new Vector4(0f, -1f, 0f, 0f);
-            }
-
-            return count;
         }
 
-        private void WritePreviewSlot(Light l, int li, Vector4[] dest, int b, bool forceAllRealtime)
+        // Same two-pointer interleave as SortNearest: baked wins at equal key
+        int count = 0;
+        int bi = 0, ri = 0;
+        int maxSlots = Mathf.Min(bakedCount + realtimeCount, MAX_LIGHTS);
+        dest[0] = new Vector4((float)maxSlots, 0f, 1f, 1f);   // light count, -, reflections on, specular on
+
+        while (count < maxSlots && (bi < bakedCount || ri < realtimeCount))
         {
-            Transform t = l.transform;
-            Vector3 pos = t.position, fwd = t.forward, right = t.right, up = t.up;
-            Color c = l.color;
+            int li;
+            if (bi < bakedCount && (ri >= realtimeCount || bakedDist[bi] <= realtimeDist[ri]))
+                li = bakedIdx[bi++];
+            else
+                li = realtimeIdx[ri++];
 
-            bool realtime = forceAllRealtime || PreviewAt(childLightIsRealtime, li, true);
-            float intensity = PreviewAt(childLightFaultState, li, LightFaultState.Normal) == LightFaultState.Off ? 0f : l.intensity;
-            Vector2 half = PreviewAt(childLightHalfExtents, li, new Vector2(0.01f, 0.01f));
-            Vector3 baked = PreviewAt(childLightBakedColors, li, Vector3.one);
-
-            float cosOuter = ComputeCosOuter(l.type, l.spotAngle);
-            float cosInner = ComputeCosInner(cosOuter);
-
-            dest[b + 0] = new Vector4(pos.x, pos.y, pos.z, intensity);
-            dest[b + 1] = new Vector4(c.r, c.g, c.b, intensity);
-            dest[b + 2] = new Vector4(fwd.x, fwd.y, fwd.z, cosOuter);
-            dest[b + 3] = new Vector4(right.x, right.y, right.z, half.x);
-            dest[b + 4] = new Vector4(up.x, up.y, up.z, half.y);
-            dest[b + 5] = new Vector4(baked.x, baked.y, baked.z, realtime ? 1f : 0f);
-            dest[b + 6] = new Vector4(
-                (float)PreviewAt(childLightLayerSlices, li, -1),
-                PreviewAt(childLightDiffuseEnabled, li, true) ? 1f : 0f,
-                PreviewAt(childLightSpecularDistance, li, true) ? 1f : 0f,
-                (float)PreviewAt(childLightGroupIndex, li, ~0));
-            dest[b + 7] = new Vector4(
-                (float)PreviewAt(childLightCookieSlice, li, -1), -1f, (float)GetLightTypeInt(cosOuter), cosInner);
+            WritePreviewSlot(childLights[li], li, dest, 1 + count * SLOT_STRIDE, forceAllRealtime);
+            count++;
         }
 
-        private static T PreviewAt<T>(T[] arr, int index, T fallback)
+        for (int slot = count; slot < MAX_LIGHTS; slot++)
         {
-            return (arr != null && index >= 0 && index < arr.Length) ? arr[index] : fallback;
+            int b = 1 + slot * SLOT_STRIDE;
+            for (int k = 0; k < 6; k++) dest[b + k] = Vector4.zero;
+            dest[b + 6] = new Vector4(-1f, 0f, 0f, 0f);
+            dest[b + 7] = new Vector4(0f, -1f, 0f, 0f);
         }
+
+        return count;
+    }
+
+    private void WritePreviewSlot(Light l, int li, Vector4[] dest, int b, bool forceAllRealtime)
+    {
+        Transform t = l.transform;
+        Vector3 pos = t.position, fwd = t.forward, right = t.right, up = t.up;
+        Color c = l.color;
+
+        bool realtime = forceAllRealtime || PreviewAt(childLightIsRealtime, li, true);
+        float intensity = PreviewAt(childLightFaultState, li, LightFaultState.Normal) == LightFaultState.Off ? 0f : l.intensity;
+        Vector2 half = PreviewAt(childLightHalfExtents, li, new Vector2(0.01f, 0.01f));
+
+        float cosOuter = ComputeCosOuter(l.type, l.spotAngle);
+        float cosInner = ComputeCosInner(cosOuter);
+
+        dest[b + 0] = new Vector4(pos.x, pos.y, pos.z, intensity);
+        dest[b + 1] = new Vector4(c.r, c.g, c.b, intensity);
+        dest[b + 2] = new Vector4(fwd.x, fwd.y, fwd.z, cosOuter);
+        dest[b + 3] = new Vector4(right.x, right.y, right.z, half.x);
+        dest[b + 4] = new Vector4(up.x, up.y, up.z, half.y);
+        // XYZ of the baked color is no longer read by the shader; only the realtime flag matters.
+        dest[b + 5] = new Vector4(0f, 0f, 0f, realtime ? 1f : 0f);
+        dest[b + 6] = new Vector4(
+            (float)PreviewAt(childLightLayerSlices, li, -1),
+            PreviewAt(childLightDiffuseEnabled, li, true) ? 1f : 0f,
+            PreviewAt(childLightSpecularDistance, li, true) ? 1f : 0f,
+            (float)PreviewAt(childLightGroupIndex, li, ~0));
+        dest[b + 7] = new Vector4(
+            (float)PreviewAt(childLightCookieSlice, li, -1), -1f,
+            (float)(GetLightTypeInt(cosOuter) + 4 * Mathf.RoundToInt(l.range * RANGE_STEPS_PER_METER)),
+            cosInner);
+    }
+
+    private static T PreviewAt<T>(T[] arr, int index, T fallback)
+    {
+        return (arr != null && index >= 0 && index < arr.Length) ? arr[index] : fallback;
+    }
 #endif
 }

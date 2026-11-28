@@ -1,0 +1,21 @@
+{
+    "name": "Meenphie.Commons.Runtime",
+    "rootNamespace": "",
+    "references": [
+        "UdonSharp.Runtime",
+        "VRC.SDKBase",
+        "VRC.Udon",
+        "VRC.Udon.Common"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [
+        "UDON"
+    ],
+    "versionDefines": [],
+    "noEngineReferences": false
+}
