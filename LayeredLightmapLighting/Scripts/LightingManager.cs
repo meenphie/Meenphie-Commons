@@ -7,6 +7,18 @@ using VRC.SDKBase;
 public enum LightFaultState { Normal, Broken, Panic, Off }
 
 /// <summary>
+/// How shadow tiles are scheduled onto the camera pool.
+///   EveryFrame : every tile that is useful this frame is re-rendered every frame (oldest first if the pool is too small).
+///   TimeSliced : tiles refresh at a distance-based rate in FRAMES: near rate while the light edge is closer than
+///                shadowFarRefreshDistance, far rate beyond it. IMPORTANT lights follow the same rates.
+/// </summary>
+public enum ShadowRefreshMode
+{
+    EveryFrame,
+    TimeSliced
+}
+
+/// <summary>
 /// Selects the MAX_LIGHTS most relevant lights around the player and sends them to the shader
 /// in the global _UdonLightData array:
 ///
@@ -23,6 +35,9 @@ public enum LightFaultState { Normal, Broken, Panic, Off }
 /// Vocabulary: "child" = index into childLights (stable); "merged" = compacted index of the active
 /// lights (changes on every rebuild); "slot" = position in the array sent to the shader (sorted by distance);
 /// "shadow slot" = tile of the shadow atlas (stable per child while the light stays in a slot).
+///
+/// The shadow atlas rendering (camera pool, tile scheduling) lives in this same behaviour (see the
+/// "Shadow atlas rendering" region): one UdonBehaviour, one PostLateUpdate, one viewer read per frame.
 /// </summary>
 [UdonBehaviourSyncMode(BehaviourSyncMode.None)]
 public class LightingManager : UdonSharpBehaviour
@@ -31,10 +46,21 @@ public class LightingManager : UdonSharpBehaviour
     private const int MAX_LIGHTS = 32;          // must stay consistent with _UdonLightData[MAX_LIGHTS * 8 + 1] on the shader side
     private const int SLOT_STRIDE = 8;
     private const float RANGE_STEPS_PER_METER = 16f;   // must stay consistent with UdonPackedLightRange in the shader
-    public const int MAX_SHADOW_TILES = 64;     // must stay consistent with ShadowAtlasCaster.SHADOW_TILES and UDON_SHADOW_TILES
+    public const int MAX_SHADOW_TILES = 64;     // must stay consistent with ATLAS_COLS * ATLAS_ROWS and UDON_SHADOW_TILES (shader)
     public const int SHADOW_FACE_SPOT = 6;      // tile key face value for a single spot frustum (0..5 = cube faces)
     public const int SHADOW_FACE_PLAYER = 7;    // baked light: 1 frustum aimed at the local player, player-only casters
     private const float WIDE_SPOT_COS = 0.5f;   // spot angle > 120°: hemisphere (5 cube faces), same test in the shader
+
+    // Shadow atlas rendering
+    private const int ATLAS_COLS = 8;
+    private const int ATLAS_ROWS = 8;
+    private const int SHADOW_DATA_STRIDE = 4;
+    private const float MAX_PLAYER_FOV = 150f;
+    private const float SHADOW_MOVE_EPSILON_SQ = 0.000001f;      // 1 mm
+    private const float SHADOW_ROTATE_EPSILON_DOT = 0.99999f;    // ~0.5 degree
+    private const float FACE_SPHERE_CENTER = 0.6f;               // bounding sphere of one cube face, in light ranges
+    private const float FACE_SPHERE_RADIUS = 0.9f;
+    private const float SHADOW_CULL_HYSTERESIS = 3f;             // m, on shadowCullDistance
 
     private const float MOTION_EPSILON_SQ = 0.000001f;      // 1 mm
     private const float ROTATION_EPSILON_DOT = 0.9998477f;  // ~2° difference
@@ -42,14 +68,36 @@ public class LightingManager : UdonSharpBehaviour
     private const float INTENSITY_EPSILON = 0.001f;
     private const float SMOOTHING_HALF_LIFE = 0.5f;
 
+    // Cone-cull hysteresis (SortNearest): a light at the fovCullAngle boundary must not flap in and
+    // out on every head turn. The angle margin is SHADOW_CULL_HYSTERESIS-like but angular:
+    // keep a light that was kept last pass while it is within +8 degrees of the cone edge.
+    private const float CONE_CULL_ANGLE_MARGIN = 8f;       // degrees beyond fovCullAngle, kept if it was selected
+    private const float CONE_CULL_HYSTERESIS_M = 2f;        // m added to coneCullMinDistance, kept if it was selected
+
+    // Player-shadow reach hysteresis (RenderShadows): the frustum aimed at the player must not be
+    // cleared then re-allocated while the player stands near the light's range edge.
+    private const float PLAYER_SHADOW_REACH_HYSTERESIS = 2f;   // m beyond the light range, kept if it had a tile
+
     private const float FAULT_FADE_SPEED = 15.0f;
     private const float PANIC_ON_MEAN_SLOW = 0.30f;
     private const float PANIC_ON_MEAN_FAST = 0.01f;
     private const float PANIC_OFF_MEAN_SLOW = 0.80f;
     private const float PANIC_OFF_MEAN_FAST = 0.02f;
 
-    public const float UPDATE_INTERVAL = 1f / 90f;          // minimum interval between two upload passes
+    // Upload cadence: the 257-vector _UdonLightData array upload (SetGlobalVectorArray) is the single
+    // most expensive Udon call of the manager. UPDATE_INTERVAL stays at 90 Hz for the READS (motion is
+    // mirrored into merged* at eye-tracked rate), but an UPLOAD only happens when a read actually
+    // changed something, or through a Tick (fault animation, re-sort, rebuild). A still world pays
+    // the reads and never the upload.
+    public const float UPDATE_INTERVAL = 1f / 90f;          // live-read cadence (reads, upload on change)
     public const float VIEWER_UPDATE_INTERVAL = 1f / 10f;   // distance re-sort frequency
+
+    // Shadow scheduling budget: the shadow pass (64-tile scan + scoring + camera setup) runs at most
+    // SHADOW_SCHEDULE_MAX_HZ per second. The atlas is time-sliced by design: scheduling it at render
+    // rate (300+ Hz on a fast GPU) only re-arms cameras for tiles that are not due, burning CPU on
+    // every PostLateUpdate and forcing camera reconfigures in Unity's loop. The viewer read and the
+    // player sphere stay per-frame (they feed the schedule), the scan itself is capped.
+    public const float SHADOW_SCHEDULE_MAX_HZ = 60f;
 
     // Inspector
     [Header("1. Global Settings (Distance & Performance)")]
@@ -128,45 +176,89 @@ public class LightingManager : UdonSharpBehaviour
     [HideInInspector] public float reflectionProbeMaxMip;
 
     [Header("7. Shadows")]
-    public ShadowAtlasCaster shadowAtlasCaster;
-    [Tooltip("Maximum number of lights with a realtime shadow (closest first). 0 = no shadow. " +
-             "Tiles used: spot 1 (5 if angle > 120°), area 5, point 6; the atlas has 64.")]
-    [Range(0, MAX_LIGHTS)] public int maxShadowLights = MAX_LIGHTS;
-    [HideInInspector] public int[] shadowTileKey;        // atlas tile -> child * 8 + face (-1 = free), read by ShadowAtlasCaster
+    // ---------------------------------------------------------------------
+    // IMPORTANT vs NOT IMPORTANT (per light, Light inspector > Rendering > Shadow Priority).
+    // The shadow tick rates are GLOBAL (shadowNearRefreshFrames / shadowFarRefreshFrames),
+    // never per light: the priority only says WHO is granted a slot in the atlas, not how fast.
+    //
+    // IMPORTANT - what it does:
+    //   - Shadow always granted while the light is selected by the manager (outside this maxShadowTiles
+    //     budget, see AssignShadowSlots: important lights are ranked first, pass 0).
+    //   - Never evicted from the atlas by a NOT IMPORTANT light (EvictShadowBlock never takes a block
+    //     whose rank is better than the requester's, and important lights always rank first).
+    //   - Rendered at the SAME tick rates as any other light (in range = near rate, beyond = far rate).
+    //
+    // NOT IMPORTANT - what is optimized (default):
+    //   - Shadow granted only to the closest lights, within the tile budget maxShadowTiles.
+    //   - First evicted when the atlas is full (unused the longest, then farthest wanted).
+    //   - Tiles follow the global tick rates: a tile is re-rendered at most every shadowNearRefreshFrames
+    //     (light edge closer than shadowFarRefreshDistance) or shadowFarRefreshFrames (farther) frames.
+    //   - Lights whose edge is farther than shadowCullDistance get no shadow at all (IMPORTANT lights are exempt).
+    // ---------------------------------------------------------------------
+    [Tooltip("Tile budget for NOT IMPORTANT lights (closest first). 0 = none. IMPORTANT lights (Light " +
+             "inspector > Shadow Priority) always get their shadow and do not count here. " +
+             "Tiles per light: spot 1 (5 if angle > 120°), area 5, point 6, baked 1; the atlas has 64. " +
+             "The camera pool renders at most one tile per camera per frame, so the budget also bounds " +
+             "the camera shortage: keep it under pool size x (pool size / tiles per light).")]
+    [Range(0, MAX_SHADOW_TILES)] public int maxShadowTiles = 12;
+    [HideInInspector] public bool[] childLightShadowImportant;   // per child: true = IMPORTANT, see the list above
+    [HideInInspector] public int[] shadowTileKey;        // atlas tile -> child * 8 + face (-1 = free), read by the shadow rendering
     [HideInInspector] public int[] mergedToShadowSlot;   // merged -> first tile of its block (-1 = none)
+    [HideInInspector] public bool[] shadowTileWanted;    // atlas tile -> its light is selected right now (slot + maxShadowTiles); false = kept allocated for reuse
+
+    [Tooltip("Hard distance (m) from the viewer to the EDGE of a light's influence sphere beyond which a NOT IMPORTANT " +
+             "light gets no shadow (same idea as the specular distance cull). It frees tile budget and cameras for " +
+             "closer lights and the shader skips the shadow sample. 0 = off (only rangeScale applies). Keep it above " +
+             "Shadow Far Refresh Distance. IMPORTANT lights are exempt.")]
+    public float shadowCullDistance = 40f;
+
+    [Header("7a. Shadow Refresh")]
+    [Tooltip("EveryFrame: every useful tile is re-rendered every frame (most late first if the pool is too small). " +
+             "TimeSliced: tiles refresh at a distance-based rate in frames (below).")]
+    public ShadowRefreshMode shadowRefreshMode = ShadowRefreshMode.EveryFrame;
+    [Tooltip("TimeSliced. Frames between two renders of a tile while the light EDGE is closer than Far Refresh " +
+             "Distance (1 = every frame).")]
+    public int shadowNearRefreshFrames = 1;
+    [Tooltip("TimeSliced. Frames between two renders once the light edge is beyond Far Refresh Distance (and " +
+             "closer than Shadow Cull Distance). The shadow is kept, only its refresh rate drops.")]
+    public int shadowFarRefreshFrames = 2;
+    [Tooltip("TimeSliced. Distance (m) from the viewer to the light EDGE (position minus its range) where the " +
+             "slower rate starts. Clamped to Shadow Cull Distance (or rangeScale when the cull is off).")]
+    public float shadowFarRefreshDistance = 25f;
+
+    [Header("7b. Shadow Camera Pool")]
+    [Tooltip("Primary camera. Enabled by the manager only on frames where it renders a tile.")]
+    public Camera shadowCamera;
+    [Tooltip("Additional cameras. One camera renders one atlas tile per frame. Use separate GameObjects.")]
+    public Camera[] additionalShadowCameras;
+    [Tooltip("What casts shadows for BAKED lights: the local player only. MirrorReflection includes the head.")]
+    public LayerMask playerShadowMask = 1 << 18;
+
+    [Header("7c. Shadow Render Texture & Projection")]
+    public RenderTexture shadowMap;
+    [Tooltip("Resolution of one tile. Atlas = 8 x 8 tiles.")]
+    public int shadowTileResolution = 512;
+    public Shader shadowCasterShader;
+    [Tooltip("Near plane (m) of the shadow cameras.")]
+    public float shadowNearPlane = 0.05f;
+    [Tooltip("FOV of cube faces. Slightly above 90 degrees so PCF has data at face seams.")]
+    public float shadowCubeFaceFov = 95f;
+    [Tooltip("Radius of the sphere around the player covered by baked-light frustums, multiplied by avatar eye height.")]
+    public float shadowPlayerRadiusScale = 0.75f;
+    [Tooltip("Depth bias in normalized depth (0..1 over the light range).")]
+    public float shadowDepthBias = 0.002f;
+    [Tooltip("Receiver offset along its normal (m).")]
+    public float shadowNormalBias = 0.02f;
 
     [Header("8. Animation & Audio")]
     public AudioClip faultAudioClip;
     [Range(0f, 1f)] public float audioMasterVolume = 1.0f;
 
-    [Header("9. Performance Metrics")]
-    [Tooltip("Uncheck to stop measurements once tuning is finished.")]
-    public bool collectMetrics = true;
-    public float avgShaderUpdatesPerSecond;
-    public float avgUdonMsPerFrame;
-
-    [Header("Shadow Debug (Runtime)")]
-    [Tooltip("Lights that currently own at least one allocated shadow tile.")]
-    public int debugShadowLights;
-    [Tooltip("Total active atlas tiles allocated to shadows.")]
-    public int debugShadowTiles;
-    [Tooltip("Active world shadow tiles (spot/area/point faces).")]
-    public int debugShadowWorldTiles;
-    [Tooltip("Active baked player-only shadow tiles.")]
-    public int debugShadowPlayerTiles;
-    [Tooltip("Tiles scheduled for rendering this frame. Unity draws the enabled cameras later in its camera loop.")]
-    public int debugShadowRendersThisFrame;
-    [Tooltip("Number of cameras in the shadow-camera pool.")]
-    public int debugShadowCameraCount;
-    [Tooltip("Measured average number of frames between refreshes of the same tile.")]
-    public float debugShadowAverageRefreshFrames;
-    [Tooltip("Measured refresh frequency per tile, in Hz.")]
-    public float debugShadowRefreshRateHz;
-
     [Header("10. Light Sources (Auto-filled)")]
     public Light[] childLights;
 
     [HideInInspector] public Vector2[] childLightHalfExtents;
+    [HideInInspector] public float[] childLightSourceRadius;   // m, point/spot
     [HideInInspector] public bool[] childLightIsRealtime;
     [HideInInspector] public Vector3[] childLightBakedColors;   // kept for future use; XYZ no longer uploaded to the shader
     public int[] childLightLayerSlices;
@@ -225,11 +317,17 @@ public class LightingManager : UdonSharpBehaviour
     [HideInInspector] public Vector3[] lastLightColors;
     [HideInInspector] public Vector3 lastViewerPos = new Vector3(float.MaxValue, 0, 0);
 
-    // Debug counters (runtime readable, written by SortNearest / BuildMergedGroups)
-    [HideInInspector] public int activeSpecularCount;   // slots using specular in the last upload pass
-
 #if UNITY_EDITOR
-    [Header("11. Debug (Editor only)")]
+    // ---------------------------------------------------------------------
+    // Debug (Editor only): every inspector counter lives here, together with every write to it.
+    // ---------------------------------------------------------------------
+    [Header("11. Debug - Performance (Editor only)")]
+    [Tooltip("Uncheck to stop measurements once tuning is finished.")]
+    public bool collectMetrics = true;
+    public float avgShaderUpdatesPerSecond;
+    public float avgUdonMsPerFrame;
+
+    [Header("11. Debug - Lights (Editor only)")]
     public int currentStaticLights;
     public int currentDynamicLights;
     public int currentAnimatedLights;
@@ -241,8 +339,38 @@ public class LightingManager : UdonSharpBehaviour
     public int shaderUpdatesThisFrame;
     public int totalShaderUpdates;
     public float shaderUpdatesPerSecond;
+
+    [Header("11. Debug - Shadows (Editor only)")]
+    [Tooltip("Lights that currently own at least one allocated shadow tile (important + not important).")]
+    public int debugShadowLights;
+    [Tooltip("Of those, lights marked Important (always shadowed, outside the budget).")]
+    public int debugShadowImportantLights;
+    [Tooltip("Of those, Not Important lights (limited by the Max Shadow Tiles budget).")]
+    public int debugShadowNormalLights;
+    [Tooltip("Tiles allocated to NOT IMPORTANT lights this pass, against the Max Shadow Tiles budget.")]
+    public int debugShadowBudgetTiles;
+    [Tooltip("Active atlas tiles (their light is selected right now).")]
+    public int debugShadowTiles;
+    public int debugShadowWorldTiles;
+    public int debugShadowPlayerTiles;
+    [Tooltip("Active tiles that survived view / range culling this frame.")]
+    public int debugShadowCandidateTiles;
+    [Tooltip("Tiles configured on a camera this frame. Unity renders the enabled cameras later in its camera loop.")]
+    public int debugShadowRendersThisFrame;
+    [Tooltip("Tiles whose own refresh rate is being missed because the pool is too small. > 0 for long = add cameras, " +
+             "lower maxShadowTiles / shadowCullDistance / fovCullAngle, or use TimeSliced.")]
+    public int debugShadowCameraShortage;
+    public int debugShadowCameraCount;
+    [Tooltip("Measured average number of frames between refreshes of the same tile.")]
+    public float debugShadowAverageRefreshFrames;
+
     private float _debugTimer;
     private int _debugUpdateCount;
+    private int _debugRefreshSamples;
+    private float _emaShaderUpdatesPerSecond;
+    private float _emaUdonMs;
+    private float _lastRateUpdateTime;
+    private int _shaderUpdateCounter;
 #endif
 
     // Internal state
@@ -279,8 +407,9 @@ public class LightingManager : UdonSharpBehaviour
     private int _lastUploadedSlotCount;
 
     // Shadow tile assignment (scratch)
-    private bool[] _shadowKeep = new bool[MAX_SHADOW_TILES];   // indexed by first tile of a block
-    private bool[] _slotWantsShadow = new bool[MAX_LIGHTS];
+    private int[] _childShadowStamp;    // last AssignShadowSlots pass in which this child wanted a shadow
+    private int[] _childShadowRank;     // its priority in that pass (0 = closest)
+    private int _shadowStamp; private bool[] _slotWantsShadow = new bool[MAX_LIGHTS];
 
     // Realtime lights present in a slot, tracked on every pass
     private int _liveCount;
@@ -331,11 +460,76 @@ public class LightingManager : UdonSharpBehaviour
     private bool _realtimeShadowsEnabled = true;
     private bool _sssEnabled = true;
 
-    // Metrics
-    private float _emaShaderUpdatesPerSecond;
-    private float _emaUdonMs;
-    private float _lastRateUpdateTime;
-    private int _shaderUpdateCounter;
+    // Shadow atlas rendering state (merged from the former ShadowAtlasCaster)
+    private bool _shadowReady;              // cameras + atlas created
+    private bool _shadowRunning;            // _shadowReady and realtime shadows on
+    private int _shadowWantedCount;         // tiles with shadowTileWanted set (0 = the whole shadow pass is skipped)
+    private int _shadowRangeSig;            // bit i = slot i within shadow reach, last re-sort
+    private bool[] _childShadowInRange;     // per child, written by ComputeShadowRangeSignature
+    private float[] _mergedViewEdge;        // per merged: viewer distance to the light's influence-sphere edge (SortNearest)
+    private float _shadowSchedAccumDt;      // SHADOW_SCHEDULE_MAX_HZ budget accumulator
+    private bool _shadowSchedDue;           // force the next schedule (viewer move, light move, enable)
+    private int[] _wantedTiles = new int[MAX_SHADOW_TILES];   // compact list of wanted tiles (AssignShadowSlots)
+
+    private int _shadowMapID;
+    private int _shadowDataID;
+    private int _atlasParamsID;
+    private int _depthBiasID;
+    private int _normalBiasID;
+
+    // Compact camera pool. Invariant: camera enabled <=> _poolCurrentMask != 0.
+    private Camera[] _poolCameras;
+    private Transform[] _poolTransforms;
+    private int[] _poolWorldMask;
+    private int[] _poolPlayerMask;
+    private int[] _poolCurrentMask;
+    private int[] _camTile;                 // tile each camera is configured for (-1 = none)
+    private int _poolCount;
+
+    // Per-light shadow cache. Static part: RefreshShadowLightCache() if spot angle or range changes at runtime.
+    private float[] _lightSpotFov;
+    private float[] _lightFar;
+    private float[] _lightInvDepthLen;
+    // Per-light, per-frame (filled lazily by RefreshLightFrameData)
+    private int[] _lightFrame;
+    private bool[] _lightMoved;
+    private Vector3[] _lightPos;
+    private Quaternion[] _lightRot;
+    private Vector3[] _lightAxisX;
+    private Vector3[] _lightAxisY;
+    private Vector3[] _lightAxisZ;
+    private float[] _lightViewDist;
+
+    // Per-tile
+    private float[] _tileX = new float[MAX_SHADOW_TILES];
+    private float[] _tileY = new float[MAX_SHADOW_TILES];
+    private Quaternion[] _faceRot = new Quaternion[7];
+    private float _tileW;
+    private float _tileH;
+    private float _tileHalfW;
+    private float _tileHalfH;
+    private Vector4[] _shadowData = new Vector4[MAX_SHADOW_TILES * SHADOW_DATA_STRIDE];
+    private int[] _renderedKey = new int[MAX_SHADOW_TILES];        // key whose depth sits in the tile (-1 = nothing valid)
+    private bool[] _tileDirty = new bool[MAX_SHADOW_TILES];        // light moved / changed since the last render
+    private int[] _lastRenderFrame = new int[MAX_SHADOW_TILES];
+    private int[] _cand = new int[MAX_SHADOW_TILES];
+    private float[] _candScore = new float[MAX_SHADOW_TILES];
+
+    // Viewer / player (one read per frame, see ReadViewer)
+    private int _frameId;
+    private int _viewerStamp = -1;
+    private Vector3 _viewerPos;
+    private float _viewFovCached = -1f;
+    private float _viewHalfAngle = 3.1416f;
+    private float _viewCos = -1f;
+    private float _viewSin = 0f;
+    private int _playerFrame = -1;
+    private Vector3 _playerCenter;
+    private float _playerRadius;
+
+    // Cone-cull hysteresis state (SortNearest): per child, true while the light survived the last
+    // sort pass (kept at the margin). Reset by BuildMergedGroups when the light is not selected.
+    private bool[] _childKeptLastSort;
 
 
     // Initialization
@@ -385,6 +579,7 @@ public class LightingManager : UdonSharpBehaviour
         shadowTileKey = new int[MAX_SHADOW_TILES];
         for (int i = 0; i < MAX_SHADOW_TILES; i++) shadowTileKey[i] = -1;
 
+        shadowTileWanted = new bool[MAX_SHADOW_TILES];
         UploadStaticGlobals();
 
         ValidateChildArrays();
@@ -392,10 +587,10 @@ public class LightingManager : UdonSharpBehaviour
         CacheChildData();
         AllocateMergeBuffers();
         AllocatePhysicalAnimState();
-
-        _lastRateUpdateTime = Time.realtimeSinceStartup;
+        InitShadowSystem();
 
 #if UNITY_EDITOR
+        _lastRateUpdateTime = Time.realtimeSinceStartup;
         LogSetupSummary();
 #endif
     }
@@ -479,12 +674,14 @@ public class LightingManager : UdonSharpBehaviour
         Texture2DArray meshEmission = emissionArrayPC;
 #endif
 
+#if UNITY_EDITOR
         Debug.Log($"[ID] Diffuse={VRCShader.PropertyToID("_UdonDiffuseArray")} " +
                   $"Normal={VRCShader.PropertyToID("_UdonNormalArray")} " +
                   $"Metallic={VRCShader.PropertyToID("_UdonMetallicArray")} " +
                   $"Roughness={VRCShader.PropertyToID("_UdonRoughnessArray")} " +
                   $"Emission={VRCShader.PropertyToID("_UdonEmissionArray")} " +
                   $"Table={VRCShader.PropertyToID("_UdonMaterialTable")}");
+#endif
 
         VRCShader.SetGlobalTexture(VRCShader.PropertyToID("_UdonDiffuseArray"), meshDiffuse);
         VRCShader.SetGlobalTexture(VRCShader.PropertyToID("_UdonNormalArray"), meshNormal);
@@ -509,10 +706,14 @@ public class LightingManager : UdonSharpBehaviour
         _childShadowFaces = new int[n];
         _childShadowPlayer = new bool[n];
         _childShadowSlot = new int[n];
+        _childShadowStamp = new int[n];
+        _childShadowRank = new int[n];
+        _childShadowInRange = new bool[n];
         _childCosOuter = new float[n];
         _childCosInner = new float[n];
         _childAudioSources = new AudioSource[n];
         _lastEnabledState = new bool[n];
+        _childKeptLastSort = new bool[n];
         _audioChildren = new int[n];
         _audioCount = 0;
 
@@ -583,6 +784,7 @@ public class LightingManager : UdonSharpBehaviour
         mergedCosInner = new float[cap];
         mergedRange = new float[cap];
         mergedToShadowSlot = new int[cap];
+        _mergedViewEdge = new float[cap];
 
         _lightToMerged = new int[cap];
         _mergedToChild = new int[cap];
@@ -713,6 +915,7 @@ public class LightingManager : UdonSharpBehaviour
     {
         int cap = (childLights != null) ? childLights.Length : 0;
         childLightHalfExtents = ResizeOrDefault(childLightHalfExtents, cap, new Vector2(0.01f, 0.01f));
+        childLightSourceRadius = ResizeOrDefault(childLightSourceRadius, cap, 0.05f);
         childLightIsRealtime = ResizeOrDefault(childLightIsRealtime, cap, true);
         childLightBakedColors = ResizeOrDefault(childLightBakedColors, cap, Vector3.one);
         childLightLayerSlices = ResizeOrDefault(childLightLayerSlices, cap, -1);
@@ -728,6 +931,8 @@ public class LightingManager : UdonSharpBehaviour
                 resized[i] = (childLights[i] != null) && (childLights[i].shadows != LightShadows.None);
             childLightCastsShadow = resized;
         }
+
+        childLightShadowImportant = ResizeOrDefault(childLightShadowImportant, cap, false);
 
         childLightFaultState = ResizeOrDefault(childLightFaultState, cap, LightFaultState.Normal);
         childLightGroupIndex = ResizeOrDefault(childLightGroupIndex, cap, ~0);
@@ -766,6 +971,7 @@ public class LightingManager : UdonSharpBehaviour
     // Lifecycle
     void OnEnable()
     {
+        if (_shadowReady && _realtimeShadowsEnabled) EnableShadowSystem();
         if (_isReady) PushMeshArrayGlobals();
         if (_localPlayer == null) return;
         // Lights may have changed while the manager was disabled: rebuild everything.
@@ -773,11 +979,14 @@ public class LightingManager : UdonSharpBehaviour
         _mergedDirty = true;
         _lastFinalCount = -1;
         _viewerTickTimer = 0f;
+        _shadowSchedAccumDt = 0f;
+        _shadowSchedDue = true;
         lastViewerPos = new Vector3(float.MaxValue, 0, 0);
     }
 
     void OnDisable()
     {
+        DisableShadowSystem();   // cameras are separate GameObjects: they must not keep rendering without the manager
         _shaderData[0] = new Vector4(0f, 0f, _reflectionEnabled ? 1f : 0f, _specularEnabled ? 1f : 0f);
         for (int i = 1; i < _shaderData.Length; i++) _shaderData[i] = Vector4.zero;
         VRCShader.SetGlobalVectorArray(_lightDataID, _shaderData);
@@ -886,14 +1095,14 @@ public class LightingManager : UdonSharpBehaviour
     // Main loop
     public override void PostLateUpdate()
     {
-        float startTime = collectMetrics ? Time.realtimeSinceStartup : 0f;
-
 #if UNITY_EDITOR
+        float startTime = collectMetrics ? Time.realtimeSinceStartup : 0f;
         shaderWasUpdated = false;
         shaderUpdatesThisFrame = 0;
 #endif
         if (!_isReady) return;
 
+        _frameId++;
         float dt = Time.deltaTime;
         _tickAccumDt += dt;
         _viewerTickTimer += dt;
@@ -904,12 +1113,14 @@ public class LightingManager : UdonSharpBehaviour
         {
             _pollAccumDt = 0f;
             lightsChanged = PollEnabledStates();
+            if (!lightsChanged && _shadowRunning) lightsChanged = PollShadowProjection();
         }
 
         if (lightsChanged)
         {
             _mergedDirty = true;
             ForceRefresh();
+            _shadowSchedDue = true;   // the light set changed: schedule the atlas immediately
         }
         else
         {
@@ -926,31 +1137,41 @@ public class LightingManager : UdonSharpBehaviour
             }
             else if (intervalElapsed)
             {
-                // Fast path: only the realtime lights present in a slot are re-read
+                // Fast path: only the realtime lights present in a slot are re-read. A real change
+                // (a light moved/colored) uploads immediately; a still world pays the reads but
+                // not the SetGlobalVectorArray of the 257-vector array.
                 if (UpdateLiveData()) UploadLightData();
                 _tickAccumDt = 0f;
             }
         }
 
-        // The caster schedules shadow tiles every PostLateUpdate; Unity renders its enabled cameras later.
-        if (shadowAtlasCaster != null && shadowAtlasCaster.enabled)
+        // Shadow tiles are scheduled at a capped rate (SHADOW_SCHEDULE_MAX_HZ): the atlas refresh
+        // itself is time-sliced in FRAMES, so scheduling above that only re-arms cameras for tiles
+        // that are not due. A viewer or light movement forces the next schedule immediately.
+        // Between two scheduled passes the pool cameras are DISABLED (one render per configuration):
+        // an enabled camera would re-render its tile on every Unity frame until the next pass, which
+        // is what multiplied the GPU shadow cost at high frame rates (300 fps -> 150 with shadows).
+        if (_shadowRunning)
         {
-            shadowAtlasCaster.RenderShadows();
-            debugShadowTiles = shadowAtlasCaster.activeShadowTiles;
-            debugShadowWorldTiles = shadowAtlasCaster.activeWorldShadowTiles;
-            debugShadowPlayerTiles = shadowAtlasCaster.activePlayerShadowTiles;
-            debugShadowRendersThisFrame = shadowAtlasCaster.renderedTilesThisFrame;
-            debugShadowCameraCount = shadowAtlasCaster.cameraPoolCount;
-            debugShadowAverageRefreshFrames = shadowAtlasCaster.averageRefreshIntervalFrames;
-            debugShadowRefreshRateHz = shadowAtlasCaster.measuredRefreshRateHz;
+            _shadowSchedAccumDt += dt;
+            if (_shadowSchedDue || _shadowSchedAccumDt >= 1f / SHADOW_SCHEDULE_MAX_HZ)
+            {
+                _shadowSchedAccumDt = 0f;
+                _shadowSchedDue = false;
+                RenderShadows();
+            }
+            else
+            {
+                // One-shot: a camera configured by the last scheduled pass has rendered once (the
+                // frame it was enabled in); kill it before Unity's camera loop runs again.
+                IdleCameras(0);
+            }
         }
-        else
-        {
-            debugShadowRendersThisFrame = 0;
-            debugShadowCameraCount = 0;
-        }
+#if UNITY_EDITOR
+        else debugShadowRendersThisFrame = 0;
 
         if (collectMetrics) UpdateMetrics(startTime, dt);
+#endif
     }
 
     // true as soon as a light has changed active state since the last rebuild.
@@ -966,12 +1187,36 @@ public class LightingManager : UdonSharpBehaviour
         return false;
     }
 
+    // Per-light shadow projection cache sweep, run with the enabled-state poll (enabledPollInterval).
+    // RefreshShadowLightCache re-reads spotAngle and range of every child; if one of them animates at
+    // runtime (dimmer, opening cone), the shadow cameras keep the OLD far plane and fov until the next
+    // manual call: the shadow becomes wrong or vanishes at the cone edge. The sweep detects a changed
+    // angle/range and refreshes the cache (the tiles are then flagged dirty by the refresh itself).
+    // One extra read of two floats per light per poll: negligible against the transform reads.
+    private bool PollShadowProjection()
+    {
+        bool changed = false;
+        for (int i = 0; i < _childCount; i++)
+        {
+            if (!_childValid[i]) continue;
+            Light l = childLights[i];
+            float far = Mathf.Max(l.range, shadowNearPlane + 0.01f);
+            if (_lightSpotFov[i] != l.spotAngle || _lightFar[i] != far)
+            {
+                changed = true;
+                break;
+            }
+        }
+        if (changed) RefreshShadowLightCache();
+        return changed;
+    }
+
     private void UploadLightData()
     {
         if (_liveModActive) ApplyLiveModulation();
         VRCShader.SetGlobalVectorArray(_lightDataID, _shaderData);
-        _shaderUpdateCounter++;
 #if UNITY_EDITOR
+        _shaderUpdateCounter++;
         shaderWasUpdated = true;
         shaderUpdatesThisFrame++;
         totalShaderUpdates++;
@@ -979,6 +1224,7 @@ public class LightingManager : UdonSharpBehaviour
 #endif
     }
 
+#if UNITY_EDITOR
     private void UpdateMetrics(float startTime, float dt)
     {
         float now = Time.realtimeSinceStartup;
@@ -998,7 +1244,6 @@ public class LightingManager : UdonSharpBehaviour
             avgShaderUpdatesPerSecond = _emaShaderUpdatesPerSecond;
         }
 
-#if UNITY_EDITOR
         _debugTimer += dt;
         if (_debugTimer >= 1.0f)
         {
@@ -1007,8 +1252,8 @@ public class LightingManager : UdonSharpBehaviour
             _debugTimer = 0f;
             _debugUpdateCount = 0;
         }
-#endif
     }
+#endif
 
     public void Tick(float dt)
     {
@@ -1020,27 +1265,27 @@ public class LightingManager : UdonSharpBehaviour
         // Sorting (and everything that depends on it) is only redone every VIEWER_UPDATE_INTERVAL
         // or after a rebuild; in between, _indices and the slot maps remain valid.
         bool viewerDue = mergedRebuilt || _viewerTickTimer >= VIEWER_UPDATE_INTERVAL || _lastFinalCount < 0;
+        bool shadowRangeChanged = false;
         int finalCount = _lastFinalCount;
         if (viewerDue)
         {
             _viewerTickTimer = 0f;
 
-            Vector3 viewerPos;
-            if (_localPlayer != null)
-            {
-                VRCPlayerApi.TrackingData head = _localPlayer.GetTrackingData(VRCPlayerApi.TrackingDataType.Head);
-                viewerPos = head.position;
-                _viewForward = (head.rotation * Vector3.forward).normalized;
-            }
-            else
-            {
-                viewerPos = _thisTransform.position;
-                _viewForward = _thisTransform.forward;
-            }
+            ReadViewer();   // one head read per frame, shared with the shadow scheduling
+            Vector3 viewerPos = _viewerPos;
 
             finalCount = SortNearest(viewerPos);
             lastViewerPos = viewerPos;
             RebuildSlotMaps(finalCount);
+
+            // Shadow reach can change without any change of slot order (the viewer just walked away).
+            int rangeSig = ComputeShadowRangeSignature(finalCount);
+            if (rangeSig != _shadowRangeSig)
+            {
+                _shadowRangeSig = rangeSig;
+                shadowRangeChanged = true;
+                _shadowSchedDue = true;   // a tile gained or lost its shadow: re-schedule the atlas now
+            }
 #if UNITY_EDITOR
             UpdateEditorStats(finalCount, viewerPos);
 #endif
@@ -1053,17 +1298,18 @@ public class LightingManager : UdonSharpBehaviour
                 if (_indices[i] != _slotMerged[i]) { isDirty = true; break; }
         }
 
-        if (isDirty)
+        if (isDirty || shadowRangeChanged)
         {
             AssignShadowSlots(finalCount);
             FillUploadBuffers(finalCount);
+            _shadowSchedDue = true;   // tile ownership may have changed: re-schedule the atlas
         }
 
         bool liveChanged = UpdateLiveData();
         bool animated = TickPhysicalAnimation(dt);
         if (mergedRebuilt || _animCount > 0 || _audioPlayingCount > 0) TickAudio();
 
-        if (isDirty || animated || liveChanged) UploadLightData();
+        if (isDirty || shadowRangeChanged || animated || liveChanged) UploadLightData();
 
         _lastFinalCount = finalCount;
     }
@@ -1079,6 +1325,8 @@ public class LightingManager : UdonSharpBehaviour
         _lastFinalCount = -1;   // merged indices have just changed: the next Tick must re-sort
                                 // Merged indices are recompacted: the "what each slot contains" cache is stale.
         for (int i = 0; i < MAX_LIGHTS; i++) { _slotMerged[i] = -1; _slotShadow[i] = -1; }
+        if (_childKeptLastSort != null)
+            for (int i = 0; i < _childKeptLastSort.Length; i++) _childKeptLastSort[i] = false;
 
         for (int li = 0; li < _childCount; li++)
         {
@@ -1121,9 +1369,7 @@ public class LightingManager : UdonSharpBehaviour
             mergedDir[mi] = new Vector4(fwd.x, fwd.y, fwd.z, _childCosOuter[li]);
             mergedCosInner[mi] = _childCosInner[li];
             mergedRange[mi] = l.range;
-            // XYZ of the baked color is no longer read by the shader; only the realtime flag matters.
-            mergedBakedCol[mi] = new Vector4(0f, 0f, 0f, isRealtime ? 1f : 0f);
-
+            mergedBakedCol[mi] = new Vector4(childLightSourceRadius[li], 0f, 0f, isRealtime ? 1f : 0f);
             mergedLayerSlice[mi] = childLightLayerSlices[li];
             mergedDiffuseEnabled[mi] = childLightDiffuseEnabled[li];
             mergedSpecularEnabled[mi] = childLightSpecularDistance[li];
@@ -1160,8 +1406,16 @@ public class LightingManager : UdonSharpBehaviour
 
         bool diffuseGloballyOn = _diffuseStaticEnabled || _diffuseRealtimeEnabled;
 
-        // Same view angle for diffuse and specular
-        float cosHalfFov = Mathf.Cos(fovCullAngle * 0.5f * Mathf.Deg2Rad);
+        // Same view angle for diffuse and specular.
+        // TWO thresholds for a hysteresis band: a light OUTSIDE the cone is culled at cosHalfFov,
+        // a light that was selected last pass is only culled at the margin (CONE_CULL_ANGLE_MARGIN
+        // degrees further). Without this, a light sitting on the fovCullAngle boundary flaps in and
+        // out on every head turn: light + shadow pop on and off with the camera rotation.
+        float halfFovRad = fovCullAngle * 0.5f * Mathf.Deg2Rad;
+        float cosHalfFov = Mathf.Cos(halfFovRad);
+        float cosHalfFovKept = Mathf.Cos(Mathf.Clamp(halfFovRad + CONE_CULL_ANGLE_MARGIN * Mathf.Deg2Rad, 0f, Mathf.PI));
+        float coneMinBase = coneCullMinDistance;
+        float coneMinKept = coneCullMinDistance + CONE_CULL_HYSTERESIS_M;
 
         float vx = viewerPos.x, vy = viewerPos.y, vz = viewerPos.z;
         float fx = _viewForward.x, fy = _viewForward.y, fz = _viewForward.z;
@@ -1172,7 +1426,8 @@ public class LightingManager : UdonSharpBehaviour
         {
             if (mergedFaultState[i] == LightFaultState.Off) continue;
 
-            bool isRealtime = IsEffectivelyRealtime(_mergedToChild[i]);
+            int li = _mergedToChild[i];   // child index of this merged light (cone hysteresis reads it)
+            bool isRealtime = IsEffectivelyRealtime(li);
             bool canDiffuse = mergedDiffuseEnabled[i] && diffuseGloballyOn;
             bool specAllowed = mergedSpecularEnabled[i] && _specularEnabled
                                && (_diffuseRealtimeEnabled || !isRealtime);
@@ -1183,6 +1438,7 @@ public class LightingManager : UdonSharpBehaviour
             float distSq = dx * dx + dy * dy + dz * dz;
             float dist = Mathf.Sqrt(distSq);
             float lightRange = mergedRange[i];
+            _mergedViewEdge[i] = dist - lightRange;   // read by ComputeShadowRangeSignature
 
             // Global cap, range included: a big light slightly beyond rangeScale still lights pixels near the viewer
             if (dist > rangeScale + lightRange) continue;
@@ -1195,12 +1451,13 @@ public class LightingManager : UdonSharpBehaviour
             bool withinSpec = specAllowed && dist <= specReach;
             if (!withinDiffuse && !withinSpec) continue;
 
-            // Cone culling, only beyond coneCullMinDistance + range (avoids popping of nearby lights)
-            float coneMin = coneCullMinDistance + lightRange;
+            // Cone culling, only beyond coneCullMinDistance + range (avoids popping of nearby lights).
+            // Kept lights use the wider margin (hysteresis, see the thresholds above).
+            float coneMin = (_childKeptLastSort[li] ? coneMinKept : coneMinBase) + lightRange;
             if (dist > coneMin)
             {
                 float cosAngle = ((mp.x - vx) * fx + (mp.y - vy) * fy + (mp.z - vz) * fz) / dist;
-                if (cosAngle < cosHalfFov) continue;
+                if (cosAngle < (_childKeptLastSort[li] ? cosHalfFovKept : cosHalfFov)) continue;
             }
 
             // Sort key: squared distance to the edge of the influence sphere
@@ -1258,14 +1515,11 @@ public class LightingManager : UdonSharpBehaviour
                 _indices[count++] = _sortRealtime[ri++];
         }
 
-        // Debug: how many of the slots that made it are actually using specular
-        int specSlots = 0;
-        if (_specularEnabled)
-        {
-            for (int i = 0; i < count; i++)
-                if (mergedSpecularEnabled[_indices[i]]) specSlots++;
-        }
-        activeSpecularCount = specSlots;
+        // Hysteresis bookkeeping: a light that made it into a slot this pass (or was already in one)
+        // is "kept" and survives the next pass inside the wider margin. Everything else is reset,
+        // so a light that walked away leaves the band instead of staying forever.
+        for (int i = 0; i < mergedCount; i++) _childKeptLastSort[_mergedToChild[i]] = false;
+        for (int i = 0; i < count; i++) _childKeptLastSort[_mergedToChild[_indices[i]]] = true;
 
         return count;
     }
@@ -1302,6 +1556,16 @@ public class LightingManager : UdonSharpBehaviour
         MarkDirty();
     }
 
+    // Important = the shadow is always granted (as long as the light is selected / visible), outside the
+    // maxShadowTiles budget. The RENDER side is identical to any other light (see the shadow rendering region).
+    public void SetLightShadowImportant(int childIndex, bool important)
+    {
+        if (childLightShadowImportant == null || childIndex < 0 || childIndex >= childLightShadowImportant.Length) return;
+        if (childLightShadowImportant[childIndex] == important) return;
+        childLightShadowImportant[childIndex] = important;
+        MarkDirty();
+    }
+
     // Kept for existing callers (pickups): enables the shadow of this light, the others keep theirs.
     // Spot, area and point lights can all cast a shadow.
     public void SetShadowCasterLight(int childLightIndex)
@@ -1322,76 +1586,172 @@ public class LightingManager : UdonSharpBehaviour
         }
     }
 
-    // Baked lights with castsShadow get one tile: the local player's shadow only (see ShadowAtlasCaster).
-    // Each shadowed light present in a slot owns a contiguous block of atlas tiles, sized to what its diffuse covers:
-    // spot = 1 frustum (cone), wide spot (> 120°) and area = 5 cube faces (front hemisphere), point = 6 cube faces.
-    // A light keeps its block while it stays in a slot (no re-render when slots are reordered); new lights take
-    // the first free run of tiles, closest first. shadowTileKey[tile] = child * 8 + face, read by ShadowAtlasCaster.
+    // Shadow blocks are PERSISTENT: a light keeps its tiles after it leaves a slot (view cull, re-sort, budget)
+    // and they are only reclaimed when another light needs room. Nothing is zeroed or re-rendered because a light
+    // briefly dropped out of the selection: that was the main source of flicker.
+    //   shadowTileKey[tile]    = child * 8 + face, read by the shadow rendering
+    //   shadowTileWanted[tile] = the owner is in a slot AND inside the maxShadowTiles budget right now
+    // Block size follows what the diffuse covers: spot 1 (cone), wide spot (> 120°) and area 5 (front hemisphere),
+    // point 6 (cube), baked light 1 (local player only).
+    // The budget is in TILES, not in lights: spot 1, wide spot/area 5, point 6, baked 1. Counting lights would
+    // make the camera load jump with the light mix (six point lights = 36 tiles); counting tiles makes the
+    // camera shortage predictable from the pool size, whatever the mix.
+    // Atlas full: the victim is the block unused the longest, then the farthest wanted one,
+    // and a light never evicts a block that is closer than itself.
     private void AssignShadowSlots(int finalCount)
     {
         for (int i = 0; i < mergedCount; i++) mergedToShadowSlot[i] = -1;
-        for (int s = 0; s < MAX_SHADOW_TILES; s++) _shadowKeep[s] = false;
 
-        int maxLights = Mathf.Clamp(maxShadowLights, 0, MAX_LIGHTS);
-        int wanted = 0;
+        _shadowStamp++;
+        int maxTiles = Mathf.Clamp(maxShadowTiles, 0, MAX_SHADOW_TILES);
 
-        // 1. Which slots want a shadow; their current block is kept
-        for (int i = 0; i < finalCount; i++)
+        // 1. Who gets a shadow this pass. Slots are sorted by distance (closest first).
+        //    Pass 0: IMPORTANT lights, always wanted, outside the budget.
+        //    Pass 1: NOT IMPORTANT lights, the closest ones while their tiles fit in maxTiles
+        //    (a single light whose block alone exceeds what is left still gets it: the budget is
+        //    not a hard wall, the closest lights win and the far ones wait for the next pass).
+        //    Rank = priority (0 = best): important lights always rank before the others,
+        //    so a not-important light can never evict an important one.
+        // IMPORTANT lights are NOT counted in tilesSpent: their tiles are outside the budget, and
+        // only they can be granted when the budget is already spent (tilesSpent == 0 guard above
+        // lets the single closest light through even past a 0 budget).
+        int rank = 0;
+        int tilesSpent = 0;
+        for (int pass = 0; pass < 2; pass++)
         {
-            int mi = _indices[i];
-            int li = _mergedToChild[mi];
-            bool wants = wanted < maxLights
-                         && mergedCastShadow[mi]
-                         && mergedFaultState[mi] != LightFaultState.Off;
-            _slotWantsShadow[i] = wants;
-            if (!wants) continue;
-            wanted++;
+            bool importantPass = (pass == 0);
+            for (int i = 0; i < finalCount; i++)
+            {
+                int mi = _indices[i];
+                int li = _mergedToChild[mi];
+                bool important = IsShadowImportant(li);
+                if (important != importantPass) continue;
 
-            int start = _childShadowSlot[li];
-            if (start >= 0) _shadowKeep[start] = true;
+                int tiles = _childShadowFaces[li];
+                bool wants = mergedCastShadow[mi]
+                             && mergedFaultState[mi] != LightFaultState.Off
+                             && _childShadowInRange[li]      // shadowCullDistance (important lights always in range)
+                             && (importantPass || tilesSpent + tiles <= maxTiles || tilesSpent == 0);
+                _slotWantsShadow[i] = wants;
+                if (!wants) continue;
+
+                _childShadowStamp[li] = _shadowStamp;
+                _childShadowRank[li] = rank;
+                rank++;
+                if (!importantPass) tilesSpent += tiles;
+            }
         }
 
-        // 2. Free the blocks whose light left
+        // 2. Blocks: keep the ones that exist, allocate (evicting if needed) for the others, best rank first
+        for (int pass = 0; pass < 2; pass++)
+        {
+            bool importantPass = (pass == 0);
+            for (int i = 0; i < finalCount; i++)
+            {
+                if (!_slotWantsShadow[i]) continue;
+                int mi = _indices[i];
+                int li = _mergedToChild[mi];
+                if (IsShadowImportant(li) != importantPass) continue;
+
+                if (_childShadowSlot[li] < 0)
+                {
+                    int n = _childShadowFaces[li];
+                    int start = FindFreeTileRun(n);
+                    while (start < 0 && EvictShadowBlock(_childShadowRank[li]))
+                        start = FindFreeTileRun(n);
+
+                    if (start >= 0)
+                    {
+                        for (int f = 0; f < n; f++)
+                            shadowTileKey[start + f] = li * 8 + (_childShadowPlayer[li] ? SHADOW_FACE_PLAYER
+                                                                : (n == 1 ? SHADOW_FACE_SPOT : f));
+                        _childShadowSlot[li] = start;
+                    }
+                }
+                mergedToShadowSlot[mi] = _childShadowSlot[li];
+            }
+        }
+
+        // 3. Which tiles the caster should care about this frame + compact list for RenderShadows
+        // (RenderShadows then walks _wantedTiles[0.._shadowWantedCount) instead of scanning the 64
+        // atlas slots: the scan runs per scheduled pass, the list is rebuilt per assign at 10 Hz).
+        _shadowWantedCount = 0;
+        for (int s = 0; s < MAX_SHADOW_TILES; s++)
+        {
+            int key = shadowTileKey[s];
+            bool wanted = key >= 0 && _childShadowStamp[key >> 3] == _shadowStamp;
+            shadowTileWanted[s] = wanted;
+            if (wanted) { _wantedTiles[_shadowWantedCount] = s; _shadowWantedCount++; }
+        }
+
+#if UNITY_EDITOR
+        UpdateShadowAssignmentDebug();
+#endif
+    }
+
+    // Frees the block of the least useful allocated light. Unused blocks go first (longest unused first),
+    // then wanted blocks farther than the requester (farthest first). false = nothing can be evicted.
+    private bool EvictShadowBlock(int requesterRank)
+    {
+        int victim = -1;
+        int victimScore = -1;
         for (int s = 0; s < MAX_SHADOW_TILES; s++)
         {
             int key = shadowTileKey[s];
             if (key < 0) continue;
             int li = key >> 3;
-            int start = _childShadowSlot[li];
-            if (start >= 0 && _shadowKeep[start]) continue;
-            shadowTileKey[s] = -1;
-            _childShadowSlot[li] = -1;
-        }
 
-        // 3. Give a free block to the new ones (slots are sorted by distance: closest first)
-        for (int i = 0; i < finalCount; i++)
-        {
-            if (!_slotWantsShadow[i]) continue;
-            int mi = _indices[i];
-            int li = _mergedToChild[mi];
-
-            int start = _childShadowSlot[li];
-            if (start < 0)
+            int score;
+            if (_childShadowStamp[li] == _shadowStamp)
             {
-                int n = _childShadowFaces[li];
-                start = FindFreeTileRun(n);
-                if (start < 0) continue;   // atlas full: no shadow for this light
-                for (int f = 0; f < n; f++)
-                    shadowTileKey[start + f] = li * 8 + (_childShadowPlayer[li] ? SHADOW_FACE_PLAYER
-                                                        : (n == 1 ? SHADOW_FACE_SPOT : f));
-                _childShadowSlot[li] = start;
+                if (_childShadowRank[li] <= requesterRank) continue;   // never evict someone closer (or itself)
+                score = _childShadowRank[li];                          // wanted: 0..MAX_LIGHTS-1
             }
-            mergedToShadowSlot[mi] = start;
-        }
+            else
+            {
+                score = 1000 + (_shadowStamp - _childShadowStamp[li]); // unused: always worse than any wanted block
+            }
 
-        UpdateShadowAssignmentDebug();
+            if (score > victimScore)
+            {
+                victimScore = score;
+                victim = li;
+            }
+        }
+        if (victim < 0) return false;
+
+        for (int s = 0; s < MAX_SHADOW_TILES; s++)
+        {
+            int key = shadowTileKey[s];
+            if (key >= 0 && (key >> 3) == victim) shadowTileKey[s] = -1;
+        }
+        _childShadowSlot[victim] = -1;
+        return true;
     }
 
+    private bool IsShadowImportant(int li)
+    {
+        return childLightShadowImportant != null && li < childLightShadowImportant.Length && childLightShadowImportant[li];
+    }
+
+#if UNITY_EDITOR
     private void UpdateShadowAssignmentDebug()
     {
         debugShadowLights = 0;
+        debugShadowImportantLights = 0;
+        debugShadowNormalLights = 0;
+        debugShadowBudgetTiles = 0;
         for (int i = 0; i < mergedCount; i++)
-            if (mergedToShadowSlot[i] >= 0) debugShadowLights++;
+        {
+            if (mergedToShadowSlot[i] < 0) continue;
+            debugShadowLights++;
+            if (IsShadowImportant(_mergedToChild[i])) debugShadowImportantLights++;
+            else
+            {
+                debugShadowNormalLights++;
+                debugShadowBudgetTiles += _childShadowFaces[_mergedToChild[i]];
+            }
+        }
 
         debugShadowTiles = 0;
         debugShadowWorldTiles = 0;
@@ -1405,6 +1765,7 @@ public class LightingManager : UdonSharpBehaviour
             else debugShadowWorldTiles++;
         }
     }
+#endif
 
     // First index of n consecutive free tiles, -1 if none.
     private int FindFreeTileRun(int n)
@@ -1790,6 +2151,697 @@ public class LightingManager : UdonSharpBehaviour
         UploadLightData();
     }
 
+    // =====================================================================
+    // Shadow atlas rendering (formerly ShadowAtlasCaster, merged into this behaviour: one UdonBehaviour,
+    // one PostLateUpdate, one viewer read per frame).
+    //
+    // Tiles are rendered by Unity's normal camera loop: this code configures pool cameras for one tile each
+    // and NEVER calls Camera.Render(). One camera renders at most one tile per frame, so the pool size IS the
+    // per-frame tile budget. A camera that has no tile this frame is DISABLED (not just masked to 0), so an
+    // idle camera costs nothing in Unity's camera loop.
+    //
+    // Tile keys are assigned by AssignShadowSlots (shadowTileKey) and flagged with shadowTileWanted:
+    //   face 0..5 : cube faces (+X, -X, +Y, -Y, +Z, -Z)
+    //   face 6    : spot frustum
+    //   face 7    : baked light, frustum aimed at the local player; player-only culling mask
+    //
+    // Rules:
+    //   1. A tile keeps its depth + matrices as long as its key does not change. Culled / unwanted / late tiles
+    //      are never zeroed, only refreshed later (stale but consistent; a zeroed tile = "no shadow" = flicker).
+    //   2. Only tiles that can matter are scheduled: light selected by the manager (range + view cull + distance
+    //      cull + budget) AND face bounding sphere inside the view cone AND (baked) player within range.
+    //   3. Priority: never rendered > light moved (once due) > most late relative to its own rate (player x2).
+    //   4. TimeSliced rates are in FRAMES (no Time.* calls), first render of a tile is phase-staggered by its
+    //      tile index so the 6 faces of a point light never all fall due on the same frame.
+    //   5. A camera that renders the same static tile as last frame is not reconfigured at all.
+    // =====================================================================
+
+    private void InitShadowSystem()
+    {
+        _shadowReady = false;
+        _shadowRunning = false;
+        if (shadowCamera == null || shadowMap == null) return;
+
+        _shadowMapID = VRCShader.PropertyToID("_UdonShadowMap");
+        _shadowDataID = VRCShader.PropertyToID("_UdonShadowData");
+        _atlasParamsID = VRCShader.PropertyToID("_UdonShadowAtlasParams");
+        _depthBiasID = VRCShader.PropertyToID("_UdonShadowDepthBias");
+        _normalBiasID = VRCShader.PropertyToID("_UdonShadowNormalBias");
+
+        InitShadowCameraPool();
+        if (_poolCount == 0) return;
+
+        // Atlas
+        int width = shadowTileResolution * ATLAS_COLS;
+        int height = shadowTileResolution * ATLAS_ROWS;
+        shadowMap.Release();
+        shadowMap.width = width;
+        shadowMap.height = height;
+#if UNITY_ANDROID
+        shadowMap.format = RenderTextureFormat.RHalf;
+#else
+        shadowMap.format = RenderTextureFormat.RFloat;
+#endif
+        shadowMap.depth = 24;
+        shadowMap.useMipMap = false;
+        shadowMap.autoGenerateMips = false;
+        // Point on purpose: depths must be compared first and filtered afterwards (PCF in the shader).
+        shadowMap.filterMode = FilterMode.Point;
+        shadowMap.wrapMode = TextureWrapMode.Clamp;
+        shadowMap.Create();
+
+        _faceRot[0] = Quaternion.LookRotation(Vector3.right, Vector3.up);
+        _faceRot[1] = Quaternion.LookRotation(Vector3.left, Vector3.up);
+        _faceRot[2] = Quaternion.LookRotation(Vector3.up, Vector3.back);
+        _faceRot[3] = Quaternion.LookRotation(Vector3.down, Vector3.forward);
+        _faceRot[4] = Quaternion.identity;
+        _faceRot[5] = Quaternion.LookRotation(Vector3.back, Vector3.up);
+        _faceRot[6] = Quaternion.identity; // spot; the player face computes its rotation per render
+
+        _tileW = 1f / ATLAS_COLS;
+        _tileH = 1f / ATLAS_ROWS;
+        _tileHalfW = 0.5f * _tileW;
+        _tileHalfH = 0.5f * _tileH;
+
+        for (int s = 0; s < MAX_SHADOW_TILES; s++)
+        {
+            _tileX[s] = (s % ATLAS_COLS) * _tileW;
+            _tileY[s] = (s / ATLAS_COLS) * _tileH;
+            _renderedKey[s] = -1;
+            _tileDirty[s] = false;
+            _lastRenderFrame[s] = -1;
+        }
+
+        RefreshShadowLightCache();
+
+        VRCShader.SetGlobalTexture(_shadowMapID, shadowMap);
+        VRCShader.SetGlobalVector(_atlasParamsID, new Vector4(ATLAS_COLS, ATLAS_ROWS, 1f / width, 1f / height));
+        ApplyShadowBias();
+        VRCShader.SetGlobalVectorArray(_shadowDataID, _shadowData);
+
+#if UNITY_EDITOR
+        debugShadowCameraCount = _poolCount;
+#endif
+        _shadowReady = true;
+        _shadowRunning = true;
+    }
+
+    private void InitShadowCameraPool()
+    {
+        int extraCount = (additionalShadowCameras != null) ? additionalShadowCameras.Length : 0;
+        int capacity = 1 + extraCount;
+
+        _poolCameras = new Camera[capacity];
+        _poolTransforms = new Transform[capacity];
+        _poolWorldMask = new int[capacity];
+        _poolPlayerMask = new int[capacity];
+        _poolCurrentMask = new int[capacity];
+        _camTile = new int[capacity];
+        _poolCount = 0;
+
+        int sourceWorldMask = shadowCamera.cullingMask;
+
+        for (int i = 0; i < capacity; i++)
+        {
+            Camera cam = (i == 0) ? shadowCamera : additionalShadowCameras[i - 1];
+            if (cam == null) continue;
+
+            int p = _poolCount++;
+            _poolCameras[p] = cam;
+            _poolTransforms[p] = cam.transform;
+            _poolWorldMask[p] = sourceWorldMask;
+            _poolPlayerMask[p] = playerShadowMask.value;
+            _poolCurrentMask[p] = 0;    // 0 = camera is disabled (invariant: enabled <=> current mask != 0)
+            _camTile[p] = -1;
+
+            cam.enabled = false;
+            cam.depth = -100f + p * 0.01f;
+            cam.clearFlags = CameraClearFlags.Nothing;
+            cam.cullingMask = 0;
+            cam.backgroundColor = Color.white; // 1.0 = max depth (no shadow)
+            cam.depthTextureMode = DepthTextureMode.None;
+            cam.allowHDR = false;
+            cam.allowMSAA = false;
+            cam.orthographic = false;
+            cam.nearClipPlane = shadowNearPlane;
+            cam.aspect = 1f;
+            cam.SetReplacementShader(shadowCasterShader, "RenderType");
+            cam.targetTexture = shadowMap;
+        }
+    }
+
+    // Runtime on/off (SetRealtimeShadows, OnEnable / OnDisable of this behaviour).
+    private void EnableShadowSystem()
+    {
+        if (!_shadowReady || _shadowRunning) return;
+        shadowMap.Create();
+        VRCShader.SetGlobalTexture(_shadowMapID, shadowMap);
+        for (int p = 0; p < _poolCount; p++)
+        {
+            _poolCameras[p].enabled = false;
+            _poolCameras[p].cullingMask = 0;
+            _poolCameras[p].clearFlags = CameraClearFlags.Nothing;
+            _poolCurrentMask[p] = 0;
+            _camTile[p] = -1;
+        }
+        _shadowRunning = true;
+    }
+
+    private void DisableShadowSystem()
+    {
+        if (!_shadowReady || !_shadowRunning) return;
+        _shadowRunning = false;
+        IdleCameras(0);
+        shadowMap.Release();
+        for (int s = 0; s < MAX_SHADOW_TILES; s++) ClearShadowSlot(s);
+        VRCShader.SetGlobalVectorArray(_shadowDataID, _shadowData);
+    }
+
+    // Disables the pool cameras from index 'from' on (only the ones that are currently active).
+    private void IdleCameras(int from)
+    {
+        for (int p = from; p < _poolCount; p++)
+        {
+            if (_poolCurrentMask[p] == 0) continue;
+            _poolCameras[p].enabled = false;
+            _poolCurrentMask[p] = 0;
+        }
+    }
+
+    // Reads spot angle / range of every child light. Call again if they change at runtime.
+    public void RefreshShadowLightCache()
+    {
+        int n = _childCount;
+
+        _lightSpotFov = new float[n];
+        _lightFar = new float[n];
+        _lightInvDepthLen = new float[n];
+
+        _lightFrame = new int[n];
+        _lightMoved = new bool[n];
+        _lightPos = new Vector3[n];
+        _lightRot = new Quaternion[n];
+        _lightAxisX = new Vector3[n];
+        _lightAxisY = new Vector3[n];
+        _lightAxisZ = new Vector3[n];
+        _lightViewDist = new float[n];
+
+        for (int i = 0; i < n; i++)
+        {
+            _lightFrame[i] = -1;
+            if (!_childValid[i]) continue;
+
+            Light l = childLights[i];
+            float far = Mathf.Max(l.range, shadowNearPlane + 0.01f);
+            _lightSpotFov[i] = l.spotAngle;
+            _lightFar[i] = far;
+            _lightInvDepthLen[i] = 1f / (far - shadowNearPlane);
+        }
+
+        // Projection parameters changed: matrices + depth must be redone, but the old tile stays usable until then.
+        if (_shadowReady)
+            for (int s = 0; s < MAX_SHADOW_TILES; s++) _tileDirty[s] = true;
+    }
+
+    // Change the two tick rates at runtime, in frames between two renders (near >= 1, far >= near).
+    public void SetRefreshFrames(int nearFrames, int farFrames)
+    {
+        shadowNearRefreshFrames = Mathf.Max(1, nearFrames);
+        shadowFarRefreshFrames = Mathf.Max(shadowNearRefreshFrames, farFrames);
+    }
+
+    public void ApplyShadowBias()
+    {
+        VRCShader.SetGlobalFloat(_depthBiasID, shadowDepthBias);
+        VRCShader.SetGlobalFloat(_normalBiasID, shadowNormalBias);
+    }
+
+    // Viewer position / direction, once per frame (shared by the light sort and the shadow scheduling).
+    private void ReadViewer()
+    {
+        if (_viewerStamp == _frameId) return;
+        _viewerStamp = _frameId;
+
+        Vector3 prevPos = _viewerPos;
+        Vector3 prevFwd = _viewForward;
+
+        if (_localPlayer != null && _localPlayer.IsValid())
+        {
+            VRCPlayerApi.TrackingData head = _localPlayer.GetTrackingData(VRCPlayerApi.TrackingDataType.Head);
+            _viewerPos = head.position;
+            _viewForward = (head.rotation * Vector3.forward).normalized;
+        }
+        else
+        {
+            _viewerPos = _thisTransform.position;
+            _viewForward = _thisTransform.forward;
+        }
+
+        // Viewer motion / head turn: the player-aimed frustums and the face cone test both depend on
+        // it, so force an immediate shadow schedule instead of waiting for the capped timer.
+        if ((prevPos - _viewerPos).sqrMagnitude > MOTION_EPSILON_SQ
+            || Vector3.Dot(prevFwd, _viewForward) < ROTATION_EPSILON_DOT)
+            _shadowSchedDue = true;
+    }
+
+    // Called every PostLateUpdate. The enabled pool cameras are rendered by Unity later in its camera loop.
+    private void RenderShadows()
+    {
+        // Nothing wanted (no shadow light selected): no scan, no viewer read, all cameras off.
+        if (_shadowWantedCount == 0)
+        {
+            IdleCameras(0);
+#if UNITY_EDITOR
+            debugShadowTiles = 0; debugShadowWorldTiles = 0; debugShadowPlayerTiles = 0;
+            debugShadowCandidateTiles = 0; debugShadowRendersThisFrame = 0; debugShadowCameraShortage = 0;
+#endif
+            return;
+        }
+
+        bool dataChanged = false;
+        ReadViewer();
+
+        // View cone = fovCullAngle, the single source of truth for lights AND shadow faces (cached: only
+        // recomputed when the angle changes).
+        if (fovCullAngle != _viewFovCached)
+        {
+            _viewFovCached = fovCullAngle;
+            float half = Mathf.Clamp(fovCullAngle * 0.5f, 1f, 180f) * Mathf.Deg2Rad;
+            _viewHalfAngle = half;
+            _viewCos = Mathf.Cos(half);
+            _viewSin = Mathf.Sin(half);
+        }
+
+        // 1. Collect the tiles worth rendering this frame. The loop walks the compact wanted list
+        // (rebuilt by AssignShadowSlots at re-sort rate), not the whole atlas: the clear-on-key-change
+        // pass below only concerns tiles that own a key, and an unwanted tile's key change is handled
+        // the next time it becomes wanted (ClearShadowSlot is then forced by renderedKey mismatch).
+        int active = 0;
+        int activePlayer = 0;
+        int candCount = 0;
+
+        for (int w = 0; w < _shadowWantedCount; w++)
+        {
+            int s = _wantedTiles[w];
+            int key = shadowTileKey[s];
+
+            // The tile now belongs to somebody else (or to nobody): its depth must never be sampled
+            // with another light's projection. This is the ONLY case where data is thrown away.
+            if (key != _renderedKey[s] && _renderedKey[s] != -1)
+            {
+                ClearShadowSlot(s);
+                dataChanged = true;
+            }
+
+            // Wanted implies a valid key (AssignShadowSlots), but keep the guard cheap and total.
+            if (key < 0) continue;
+
+            active++;
+            int li = key >> 3;
+            int face = key & 7;
+            bool isPlayer = (face == SHADOW_FACE_PLAYER);
+            if (isPlayer) activePlayer++;
+
+            if (li >= _childCount || !_childValid[li])
+            {
+                if (_renderedKey[s] != key)
+                {
+                    ZeroShadowSlot(s);
+                    _renderedKey[s] = key;
+                    dataChanged = true;
+                }
+                continue;
+            }
+
+            RefreshLightFrameData(li);
+            if (_lightMoved[li]) _tileDirty[s] = true;
+
+            if (isPlayer)
+            {
+                // Baked light: the player is the only caster. Out of reach = no shadow, and the stale player is dropped.
+                // Hysteresis: a tile that already has valid depth survives PLAYER_SHADOW_REACH_HYSTERESIS
+                // beyond the range, so a player walking on the range edge does not clear/recreate the
+                // frustum every frame (that was a visible flicker of the player's own shadow).
+                UpdatePlayerSphere();
+                float reachLimit = _lightFar[li]
+                                   + ((_renderedKey[s] == key) ? PLAYER_SHADOW_REACH_HYSTERESIS : 0f);
+                bool reach = _playerRadius > 0f
+                             && (_playerCenter - _lightPos[li]).magnitude - _playerRadius <= reachLimit;
+                if (!reach)
+                {
+                    if (_renderedKey[s] != -1)
+                    {
+                        ClearShadowSlot(s);
+                        dataChanged = true;
+                    }
+                    continue;
+                }
+            }
+            else if (!FaceUseful(li, face))
+            {
+                continue;   // outside the view cone: keep the (stale but consistent) tile, refresh it when it comes back
+            }
+
+            _cand[candCount] = s;
+            candCount++;
+        }
+
+        // 2. Score the candidates. score < 0 = not due. The pool size IS the budget.
+        int budget = _poolCount;
+        bool sliced = (shadowRefreshMode == ShadowRefreshMode.TimeSliced);
+        int eligible = 0;
+
+        for (int k = 0; k < candCount; k++)
+        {
+            int s = _cand[k];
+            int key = shadowTileKey[s];
+            int frames = sliced ? TileFrames(key >> 3) : 1;
+            int age = _frameId - _lastRenderFrame[s];
+            float score;
+
+            if (key != _renderedKey[s]) score = 1e12f;                      // never rendered: first
+            else if (age < frames) score = -1f;                             // not due yet at its rate (moved or not)
+            else
+            {
+                // Urgency is relative to the tile's OWN rate: under a camera shortage the tiles whose rate is
+                // actually being missed win the cameras, the slow-rate tiles yield theirs first.
+                float lateness = (float)age / (float)frames;
+                if (_tileDirty[s]) score = 1e9f + lateness;                 // light moved / changed, and due
+                else score = ((key & 7) == SHADOW_FACE_PLAYER) ? lateness * 2f : lateness;
+            }
+
+            _candScore[k] = score;
+            if (score >= 0f) eligible++;
+        }
+
+        // 3. Render. Enough cameras: everything that is due. Otherwise the best-scored ones.
+        int used = 0;
+        if (eligible <= budget)
+        {
+            for (int k = 0; k < candCount; k++)
+            {
+                if (_candScore[k] < 0f) continue;
+                if (RenderSlot(_cand[k], used)) dataChanged = true;
+                used++;
+            }
+        }
+        else
+        {
+            while (used < budget)
+            {
+                int best = -1;
+                float bestScore = -1f;
+                for (int k = 0; k < candCount; k++)
+                {
+                    if (_candScore[k] > bestScore)
+                    {
+                        bestScore = _candScore[k];
+                        best = k;
+                    }
+                }
+                if (best < 0) break;
+
+                if (RenderSlot(_cand[best], used)) dataChanged = true;
+                _candScore[best] = -2f;
+                used++;
+            }
+        }
+
+        // Cameras without a tile this frame are switched off (only touched when they were active).
+        IdleCameras(used);
+
+#if UNITY_EDITOR
+        // Rate-aware camera shortage: only tiles whose OWN rate is actually violated count as starved
+        // (due, unrendered AND more than 2 periods old). Must run after the render loop (rendered = -2).
+        int starved = 0;
+        if (eligible > budget)
+        {
+            for (int k = 0; k < candCount; k++)
+            {
+                if (_candScore[k] < 0f) continue;
+                int s = _cand[k];
+                int frames = sliced ? TileFrames(shadowTileKey[s] >> 3) : 1;
+                if (!sliced || (_frameId - _lastRenderFrame[s]) > 2 * frames) starved++;
+            }
+        }
+        debugShadowTiles = active;
+        debugShadowPlayerTiles = activePlayer;
+        debugShadowWorldTiles = active - activePlayer;
+        debugShadowCandidateTiles = candCount;
+        debugShadowCameraShortage = starved;
+        debugShadowRendersThisFrame = used;
+#endif
+
+        if (dataChanged)
+            VRCShader.SetGlobalVectorArray(_shadowDataID, _shadowData);
+    }
+
+    // Light transform data, once per frame per light that owns a wanted tile.
+    private void RefreshLightFrameData(int li)
+    {
+        if (_lightFrame[li] == _frameId) return;
+        bool first = _lightFrame[li] < 0;
+        _lightFrame[li] = _frameId;
+
+        Transform lt = _childTransforms[li];
+        Vector3 pos = lt.position;
+        Quaternion rot = lt.rotation;
+
+        bool moved = first
+                     || (pos - _lightPos[li]).sqrMagnitude > SHADOW_MOVE_EPSILON_SQ
+                     || Quaternion.Dot(rot, _lightRot[li]) < SHADOW_ROTATE_EPSILON_DOT;
+
+        _lightMoved[li] = moved;
+        _lightPos[li] = pos;
+        _lightRot[li] = rot;
+        _lightViewDist[li] = (pos - _viewerPos).magnitude;
+
+        if (moved)
+        {
+            _lightAxisX[li] = lt.right;
+            _lightAxisY[li] = lt.up;
+            _lightAxisZ[li] = lt.forward;
+        }
+    }
+
+    // Can anything seen by the viewer land in this face? Bounding sphere of the face (cube face or spot cone,
+    // clipped by the light range) against the view cone.
+    private bool FaceUseful(int li, int face)
+    {
+        if (_viewHalfAngle >= 3.14f) return true;   // 360 degrees: no view culling
+
+        float range = _lightFar[li];
+        Vector3 axis;
+        if (face == SHADOW_FACE_SPOT)
+        {
+            axis = _lightAxisZ[li];
+        }
+        else
+        {
+            int a = face >> 1;
+            axis = (a == 0) ? _lightAxisX[li] : ((a == 1) ? _lightAxisY[li] : _lightAxisZ[li]);
+            if ((face & 1) == 1) axis = axis * -1f;
+        }
+
+        Vector3 toCenter = _lightPos[li] + axis * (range * FACE_SPHERE_CENTER) - _viewerPos;
+        float radius = range * FACE_SPHERE_RADIUS;
+        float dist = toCenter.magnitude;
+        if (dist <= radius) return true;            // the viewer is inside the face volume
+
+        // angle(view, center) <= viewHalfAngle + asin(radius / dist), without any asin
+        float sinEps = radius / dist;
+        if (_viewHalfAngle > 1.5708f && sinEps >= _viewSin) return true;
+        float cosLimit = _viewCos * Mathf.Sqrt(1f - sinEps * sinEps) - _viewSin * sinEps;
+        return Vector3.Dot(toCenter, _viewForward) / dist >= cosLimit;
+    }
+
+    // TimeSliced: frames between two refreshes of a tile, from the distance between the viewer and the
+    // EDGE of the light's influence sphere (same convention as the manager's sort key and shadow cull):
+    //   edge < shadowFarRefreshDistance : near rate (default every frame)
+    //   edge >= shadowFarRefreshDistance: far rate  (default every 2 frames)
+    // Beyond shadowCullDistance the light has no shadow at all (see AssignShadowSlots).
+    private int TileFrames(int li)
+    {
+        float cap = (shadowCullDistance > 0f) ? shadowCullDistance : rangeScale;
+        float nearDist = (shadowFarRefreshDistance < cap) ? shadowFarRefreshDistance : cap;
+        float edge = _lightViewDist[li] - _lightFar[li];
+        return (edge < nearDist) ? Mathf.Max(1, shadowNearRefreshFrames) : Mathf.Max(1, shadowFarRefreshFrames);
+    }
+
+    private void UpdatePlayerSphere()
+    {
+        if (_playerFrame == _frameId) return;
+        _playerFrame = _frameId;
+
+        if (_localPlayer == null || !_localPlayer.IsValid())
+        {
+            _playerRadius = -1f;
+            return;
+        }
+
+        float eye = Mathf.Max(_localPlayer.GetAvatarEyeHeightAsMeters(), 0.2f);
+        _playerCenter = _localPlayer.GetPosition() + Vector3.up * (eye * 0.5f);
+        _playerRadius = eye * shadowPlayerRadiusScale;
+    }
+
+    // Configures pool camera poolIndex for tile s. Unity renders it later in its normal camera loop
+    // (never call cam.Render()). Returns true when the tile's projection data changed (array must be re-uploaded).
+    private bool RenderSlot(int s, int poolIndex)
+    {
+        int key = shadowTileKey[s];
+        int li = key >> 3;
+        int face = key & 7;
+        bool isPlayer = (face == SHADOW_FACE_PLAYER);
+        bool isNewKey = (key != _renderedKey[s]);
+
+        // Matrices only change when the key is new, the light moved, or the frustum follows the player.
+        bool needData = isNewKey || _tileDirty[s] || isPlayer;
+        // A camera that already sits on this exact tile does not need to be touched.
+        bool reconfigure = needData || (_camTile[poolIndex] != s);
+
+        Camera cam = _poolCameras[poolIndex];
+        int mask = isPlayer ? _poolPlayerMask[poolIndex] : _poolWorldMask[poolIndex];
+
+        if (reconfigure)
+        {
+            Transform camTransform = _poolTransforms[poolIndex];
+            Vector3 lightPos = _lightPos[li];
+            float nearP = shadowNearPlane;
+            float farP = _lightFar[li];
+            float invLen = _lightInvDepthLen[li];
+
+            if (isPlayer)
+            {
+                Vector3 toPlayer = _playerCenter - lightPos;
+                float d = toPlayer.magnitude;
+                float r = _playerRadius;
+
+                Vector3 dir = (d > 1e-4f) ? toPlayer / d : Vector3.down;
+                Vector3 upHint = (Mathf.Abs(dir.y) > 0.99f) ? Vector3.forward : Vector3.up;
+                camTransform.SetPositionAndRotation(lightPos, Quaternion.LookRotation(dir, upHint));
+                cam.fieldOfView = (d > r * 1.05f)
+                    ? Mathf.Min(2f * Mathf.Asin(Mathf.Clamp(r / d, 0f, 1f)) * Mathf.Rad2Deg, MAX_PLAYER_FOV)
+                    : MAX_PLAYER_FOV;
+
+                nearP = Mathf.Clamp(d - r, shadowNearPlane, Mathf.Max(shadowNearPlane, farP * 0.5f));
+                invLen = 1f / Mathf.Max(farP - nearP, 1e-4f);
+            }
+            else
+            {
+                camTransform.SetPositionAndRotation(lightPos, _lightRot[li] * _faceRot[face]);
+                cam.fieldOfView = (face == SHADOW_FACE_SPOT) ? _lightSpotFov[li] : shadowCubeFaceFov;
+            }
+
+            cam.rect = new Rect(_tileX[s], _tileY[s], _tileW, _tileH);
+            cam.nearClipPlane = nearP;
+            cam.farClipPlane = farP;
+
+            if (needData)
+            {
+                Matrix4x4 view = cam.worldToCameraMatrix;
+                Matrix4x4 viewProj = cam.projectionMatrix * view;
+                Vector4 r0 = viewProj.GetRow(0);
+                Vector4 r1 = viewProj.GetRow(1);
+                Vector4 r3 = viewProj.GetRow(3);
+                Vector4 vz = view.GetRow(2);
+
+                float bx = _tileX[s] + _tileHalfW;
+                float by = _tileY[s] + _tileHalfH;
+                int b = s * SHADOW_DATA_STRIDE;
+                _shadowData[b + 0] = r0 * _tileHalfW + r3 * bx;
+                _shadowData[b + 1] = r1 * _tileHalfH + r3 * by;
+                _shadowData[b + 2] = r3;
+                _shadowData[b + 3] = new Vector4(
+                    -vz.x * invLen,
+                    -vz.y * invLen,
+                    -vz.z * invLen,
+                    (-vz.w - nearP) * invLen);
+            }
+
+            _camTile[poolIndex] = s;
+        }
+
+        // Activating a camera (it was off last frame) or switching between world / player masks.
+        if (_poolCurrentMask[poolIndex] != mask)
+        {
+            if (_poolCurrentMask[poolIndex] == 0) cam.enabled = true;
+            cam.cullingMask = mask;
+            // SolidColor clears ONLY this tile's rect, not the whole atlas
+            cam.clearFlags = CameraClearFlags.SolidColor;
+            _poolCurrentMask[poolIndex] = mask;
+        }
+
+#if UNITY_EDITOR
+        // Measured per-tile interval in frames (skips the first render of a key: its age is staggered on purpose).
+        if (!isNewKey && _lastRenderFrame[s] >= 0)
+        {
+            int frameInterval = _frameId - _lastRenderFrame[s];
+            if (frameInterval > 0)
+                debugShadowAverageRefreshFrames = (_debugRefreshSamples == 0)
+                    ? frameInterval
+                    : Mathf.Lerp(debugShadowAverageRefreshFrames, frameInterval, 0.1f);
+            _debugRefreshSamples++;
+        }
+#endif
+
+        _renderedKey[s] = key;
+        _tileDirty[s] = false;
+
+        // Phase stagger, first render of a key only: the next due frame is shifted by (tile index % period), so
+        // the faces of one point light spread over the period instead of all falling due on the same frame.
+        // Later renders store the real frame, so the period stays exact.
+        int framesNow = (shadowRefreshMode == ShadowRefreshMode.TimeSliced) ? TileFrames(li) : 1;
+        _lastRenderFrame[s] = (isNewKey && framesNow > 1) ? _frameId - (s % framesNow) : _frameId;
+        return needData;
+    }
+
+    private void ZeroShadowSlot(int s)
+    {
+        int b = s * SHADOW_DATA_STRIDE;
+        _shadowData[b + 0] = Vector4.zero;
+        _shadowData[b + 1] = Vector4.zero;
+        _shadowData[b + 2] = Vector4.zero;
+        _shadowData[b + 3] = Vector4.zero;
+    }
+
+    private void ClearShadowSlot(int s)
+    {
+        ZeroShadowSlot(s);
+        _renderedKey[s] = -1;
+        _tileDirty[s] = false;
+        _lastRenderFrame[s] = -1;
+    }
+
+    // Bit i = slot i's light is within shadow reach (shadowCullDistance, same idea as the specular distance cull:
+    // the shadow only matters if a lit pixel can be near the viewer, so the light EDGE is compared to the distance).
+    // IMPORTANT lights are exempt. A small hysteresis stops a light at the limit from flapping on every re-sort.
+    // Also fills _childShadowInRange, read by AssignShadowSlots. Cheap: one pass over <= 32 slots every re-sort.
+    private int ComputeShadowRangeSignature(int finalCount)
+    {
+        int sig = 0;
+        bool cull = shadowCullDistance > 0f;
+        for (int i = 0; i < finalCount; i++)
+        {
+            int mi = _indices[i];
+            int li = _mergedToChild[mi];
+
+            bool inRange;
+            if (!cull || IsShadowImportant(li))
+            {
+                inRange = true;
+            }
+            else
+            {
+                float limit = _childShadowInRange[li] ? shadowCullDistance + SHADOW_CULL_HYSTERESIS : shadowCullDistance;
+                inRange = _mergedViewEdge[mi] <= limit;
+            }
+
+            _childShadowInRange[li] = inRange;
+            if (inRange) sig |= (1 << i);
+        }
+        return sig;
+    }
+
     // Utilities
     private static float Sq(float x) => x * x;
 
@@ -1879,15 +2931,34 @@ public class LightingManager : UdonSharpBehaviour
         _realtimeShadowsEnabled = enabled;
         VRCShader.SetGlobalFloat(_realtimeShadowsEnabledID, enabled ? 1f : 0f);
 
-        if (shadowAtlasCaster != null)
-            shadowAtlasCaster.enabled = enabled;
+        if (enabled) EnableShadowSystem();
+        else DisableShadowSystem();
     }
 
-    // Maximum number of shadowed lights (0 = none). Name kept for existing callers.
-    public void SetActiveShadowSlots(int count)
+    // Tile budget for NOT IMPORTANT lights (0 = none, 64 = the whole atlas).
+    public void SetActiveShadowTiles(int tileBudget)
     {
-        maxShadowLights = Mathf.Clamp(count, 0, MAX_LIGHTS);
+        maxShadowTiles = Mathf.Clamp(tileBudget, 0, MAX_SHADOW_TILES);
         ForceRefresh();
+    }
+
+    // Old name kept for existing callers: the value is now a TILE budget, not a light count.
+    public void SetActiveShadowSlots(int tileBudget)
+    {
+        SetActiveShadowTiles(tileBudget);
+    }
+
+    // Runtime setters for the global shadow tick rates (forwarded to the caster). Both tiers apply to
+    // IMPORTANT and NOT IMPORTANT lights alike. SetRefreshFrames is in FRAMES between two renders:
+    // near tier = viewer inside the light's range, far tier = viewer beyond it (default x 2).
+    public void SetShadowRefreshMode(int mode)
+    {
+        shadowRefreshMode = (mode == 1) ? ShadowRefreshMode.TimeSliced : ShadowRefreshMode.EveryFrame;
+    }
+
+    public void SetShadowRefreshFrames(int nearFrames, int farFrames)
+    {
+        SetRefreshFrames(nearFrames, farFrames);
     }
 
     public bool IsDiffuseStaticEnabled() => _diffuseStaticEnabled;
@@ -2204,7 +3275,7 @@ public class LightingManager : UdonSharpBehaviour
         dest[b + 3] = new Vector4(right.x, right.y, right.z, half.x);
         dest[b + 4] = new Vector4(up.x, up.y, up.z, half.y);
         // XYZ of the baked color is no longer read by the shader; only the realtime flag matters.
-        dest[b + 5] = new Vector4(0f, 0f, 0f, realtime ? 1f : 0f);
+        dest[b + 5] = new Vector4(PreviewAt(childLightSourceRadius, li, 0.05f), 0f, 0f, realtime ? 1f : 0f);
         dest[b + 6] = new Vector4(
             (float)PreviewAt(childLightLayerSlices, li, -1),
             PreviewAt(childLightDiffuseEnabled, li, true) ? 1f : 0f,

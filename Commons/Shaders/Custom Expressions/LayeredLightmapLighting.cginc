@@ -457,14 +457,21 @@
         int   shadowSlice = (int)round(cookieShadowTypeRange.y);
 
         // Baked lights only carry the local player's shadow (world shadows are in the lightmap)
-        bool  wantsShadow = (shadowSlice >= 0);
+        bool  wantsShadow  = (shadowSlice >= 0);
         bool  cookieNeeded = (!isBaked) || canSpecularBase;
 
         if (wantsShadow)
-        shadowAtten = _UdonComputeShadowMapShadow(
+        {
+            // ── NEW: pass the light's physical dimensions + range ──
+            float2 lightHalfExtents = float2(rightAndWidth.w, upAndHeight.w);  // half-width, half-height (area)
+            // lightRange is already extracted above from UdonPackedLightRange(packedTypeRange)
+
+            shadowAtten = _UdonComputeShadowMapShadow(
             cookieShadowTypeRange.y, lightType, cosOuter, bakedColorAndRealtimeFlag.w < 0.5,
             lightPos, rightAndWidth.xyz, upAndHeight.xyz, forwardAndCosOuter.xyz,
+            lightHalfExtents, bakedColorAndRealtimeFlag.x,
             WorldPos, (float3)defaultN);
+        }
 
         if (cookieNeeded)
         {

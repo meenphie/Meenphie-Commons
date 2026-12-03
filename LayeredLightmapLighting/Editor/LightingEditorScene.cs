@@ -657,8 +657,9 @@ public static class LightingEditorScene
             _shaderBuffer[baseIdx + 2] = new Vector4(fwd.x, fwd.y, fwd.z, cosOuter);
             _shaderBuffer[baseIdx + 3] = new Vector4(right.x, right.y, right.z, halfX);
             _shaderBuffer[baseIdx + 4] = new Vector4(up.x, up.y, up.z, halfY);
-            _shaderBuffer[baseIdx + 5] = new Vector4(bakedCol.x, bakedCol.y, bakedCol.z, realtimeFlag);
-            _shaderBuffer[baseIdx + 6] = new Vector4(layerSlice, diffuseOn ? 1f : 0f, specularOn ? 1f : 0f, groupMask);
+            float srcRadius = (mgr.childLightSourceRadius != null && li < mgr.childLightSourceRadius.Length)
+                ? mgr.childLightSourceRadius[li] : 0.05f;
+            _shaderBuffer[baseIdx + 5] = new Vector4(srcRadius, 0f, 0f, realtimeFlag); _shaderBuffer[baseIdx + 6] = new Vector4(layerSlice, diffuseOn ? 1f : 0f, specularOn ? 1f : 0f, groupMask);
             _shaderBuffer[baseIdx + 7] = new Vector4((float)cookieSlice, (float)shadowSlot,
                 (float)(lightTypeInt + 4 * Mathf.RoundToInt(l.range * 16f)),   // type + 4 * round(range * 16), see LayeredLightmapLighting.cginc
                 cosInner);

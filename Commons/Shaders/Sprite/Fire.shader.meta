@@ -1,0 +1,11 @@
+fileFormatVersion: 2
+guid: bd4dc8ddd8fc4066b879978d84fb407d
+ShaderImporter:
+  externalObjects: {}
+  defaultTextures:
+  - _FireTexture: {fileID: 2800000, guid: e30b8b8ecc78a1e7c9c40913b4bb8def, type: 3}
+  - _NoiseTexture: {fileID: 2800000, guid: eeddcc3dcb4024974a3550acc4bac31f, type: 3}
+  nonModifiableTextures: []
+  userData: 
+  assetBundleName: 
+  assetBundleVariant: 

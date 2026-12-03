@@ -1,6 +1,6 @@
 // Made with Amplify Shader Editor v1.9.9.14
 // Available at the Unity Asset Store - http://u3d.as/y3X 
-Shader "Meenphie/Skybox/Skybox Simple Gradient"
+Shader "Meenphie/Skybox/Simple Gradient"
 {
 	Properties
 	{

@@ -192,10 +192,40 @@ public class LightInspector : Editor
 
         DrawSharedToggle(
             tracked, "Casts Shadow",
-            "Marks the light as eligible for a shadow atlas slot (ShadowAtlasCaster), " +
+            "Marks the light as eligible for a shadow atlas tile (LightingManager > Shadow Camera Pool), " +
             "regardless of the native Shadow Type of the Light component.",
             e => e.manager.childLightCastsShadow[e.index],
             (e, v) => e.manager.childLightCastsShadow[e.index] = v);
+
+        // Shadow priority: Important = shadow always granted (outside the Max Shadow Tiles budget).
+        bool prioOk = true;
+        bool anyCasts = false;
+        foreach (var e in tracked)
+        {
+            if (!Has(e.manager.childLightShadowImportant, e.index)) { prioOk = false; break; }
+            if (e.manager.childLightCastsShadow[e.index]) anyCasts = true;
+        }
+
+        if (prioOk)
+        {
+            EditorGUI.BeginDisabledGroup(!anyCasts);
+            DrawSharedDropdown(
+                tracked, "Shadow Priority",
+                "Not Important: the shadow is only given to the closest lights, within LightingManager > Max Shadow Tiles " +
+                "(a TILE budget: spot 1, area/wide spot 5, point 6, baked-light player 1; the atlas holds 64). " +
+                "Important: the shadow is always given (while the light is selected by the manager), " +
+                "and it does not count in the Max Shadow Tiles budget.",
+                new[] { "Not Important", "Important" },
+                e => e.manager.childLightShadowImportant[e.index] ? 1 : 0,
+                (e, v) => e.manager.childLightShadowImportant[e.index] = (v == 1));
+            EditorGUI.EndDisabledGroup();
+        }
+        else
+        {
+            EditorGUILayout.HelpBox(
+                "Shadow Priority array is not sized yet. Select the LightingManager once (or re-save the scene) so it gets resized.",
+                MessageType.Info);
+        }
 
         // Realtime / lightmap consistency: a "baked" light without a slice adds no diffuse;
         // a "realtime" light ignores the baked lightmap that exists for it.
